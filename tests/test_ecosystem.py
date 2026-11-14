@@ -458,3 +458,9 @@ def test_the_python_engine_commit_follows_a_commit_written_by_the_sync(
     spec.loader.exec_module(probe)
 
     assert probe.REGISTRY.conformance.engines["python"].engine_commit == commit
+
+
+def test_java_and_kotlin_resolve_to_the_jvm_entry_in_every_language_tool() -> None:
+    for alias in ("java", " Kotlin "):
+        assert get(adapter_setup(alias, "ktor"), "language") == "jvm"
+        assert get(wire_agent(alias), "language") == "jvm"

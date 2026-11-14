@@ -1155,8 +1155,10 @@ JVM_ENTRY = LanguageEntry(
             role="Ktor server plugin (install(GuardCore) with GuardRouteDecorator)",
             python_counterpart="fastapi-guard",
             counterpart_rationale=(
-                "suspend-native async pipeline, the closest analogue to an "
-                "ASGI middleware"
+                "a Ktor application plugin that awaits suspend calls "
+                "(GuardCorePlugin.kt:98 GuardRequestHook takes a suspend "
+                "handler; KtorGuardRequest.kt:87 override suspend fun body()), "
+                "the closest analogue to an async ASGI middleware"
             ),
             snippet_language="kotlin",
             snippet=JVM_KTOR_SNIPPET,
@@ -1174,7 +1176,13 @@ JVM_ENTRY = LanguageEntry(
                 "Guard* annotations, guard.* properties)"
             ),
             python_counterpart="flaskapi-guard",
-            counterpart_rationale="sync middleware chain around synchronous handlers",
+            counterpart_rationale=(
+                "a servlet filter (GuardFilter.kt:41 OncePerRequestFilter, "
+                "doFilterInternal at :42; GuardFilter.kt:32 'the servlet "
+                "thread is blocking, so every guard stage runs through "
+                "runBlocking'; ServletGuardRequest.kt:18 wraps "
+                "HttpServletRequest), a synchronous middleware chain"
+            ),
             snippet_language="kotlin",
             snippet=JVM_SPRING_SNIPPET,
             notes=(
@@ -1567,8 +1575,12 @@ def ecosystem() -> JsonObject:
     return dump_json_object(REGISTRY)
 
 
+_LANGUAGE_ALIASES = {"java": "jvm", "kotlin": "jvm"}
+
+
 def _find_language(language: str) -> LanguageEntry | None:
-    return REGISTRY.languages.get(language.strip().lower())
+    needle = language.strip().lower()
+    return REGISTRY.languages.get(_LANGUAGE_ALIASES.get(needle, needle))
 
 
 def _find_adapter(entry: LanguageEntry, framework: str) -> AdapterInfo | None:

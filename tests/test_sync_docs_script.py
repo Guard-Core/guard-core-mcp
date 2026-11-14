@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -393,3 +394,67 @@ def test_main_writes_nothing_when_the_engine_release_tag_is_missing(
         sync_docs.main()
 
     assert not (tmp_path / "_docs").exists()
+
+
+def _engine_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    docs = tmp_path / "guard-core" / "docs"
+    docs.mkdir(parents=True)
+    (docs / "index.md").write_text("# guard-core\n")
+    (tmp_path / "guard-core" / "pyproject.toml").write_text('version = "5.0.0"\n')
+    _write_corpus_index(tmp_path / "guard-core")
+    monkeypatch.chdir(workdir)
+    monkeypatch.setattr(sync_docs, "DOCS_ROOT", tmp_path / "_docs")
+    monkeypatch.setattr(
+        sync_docs, "REPOSITORIES", {"guard-core": "https://engine.example.invalid/"}
+    )
+    return tmp_path / "_docs" / "manifest.json"
+
+
+def test_the_drift_check_passes_on_a_bumped_master_with_no_release_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest_file = _engine_checkout(tmp_path, monkeypatch)
+    calls = _stub_ls_remote(monkeypatch, "")
+    monkeypatch.setattr(sys, "argv", ["sync_docs.py", "--check-drift"])
+    sync_docs.main()
+
+    assert calls == []
+    assert (
+        "conformance_engine_commit"
+        not in json.loads(manifest_file.read_text())["guard-core"]
+    )
+
+
+def test_a_commit_written_by_the_real_sync_is_not_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest_file = _engine_checkout(tmp_path, monkeypatch)
+    _stub_ls_remote(monkeypatch, f"{COMMIT}\trefs/tags/v5.0.0\n")
+    monkeypatch.setattr(sys, "argv", ["sync_docs.py"])
+    sync_docs.main()
+    written = manifest_file.read_bytes()
+    calls = _stub_ls_remote(monkeypatch, "")
+    monkeypatch.setattr(sys, "argv", ["sync_docs.py", "--check-drift"])
+    sync_docs.main()
+
+    assert calls == []
+    assert manifest_file.read_bytes() == written
+    assert json.loads(written)["guard-core"]["conformance_engine_commit"] == COMMIT
+
+
+def test_only_the_drift_entries_pass_the_drift_flag() -> None:
+    root = SCRIPT_PATH.parent.parent
+    makefile = (root / "Makefile").read_text()
+    drift_target = makefile.split("check-docs-drift:", 1)[1].split("\n\n", 1)[0]
+    sync_target = makefile.split("sync-docs:", 1)[1].split("\n\n", 1)[0]
+    ci_step = (
+        (root / ".github" / "workflows" / "ci.yml")
+        .read_text()
+        .split("Check vendored docs are current", 1)[1]
+    )
+
+    assert "sync_docs.py --check-drift" in drift_target
+    assert "--check-drift" not in sync_target
+    assert "sync_docs.py --check-drift" in ci_step

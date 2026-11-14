@@ -132,12 +132,32 @@ def sync(package: str, site_url: str) -> dict[str, str]:
     return {"site_url": site_url, "version": read_version(repository)}
 
 
-def main() -> None:
-    release_commits = {
-        package: read_release_commit(remote, read_version(find_repository(package)))
-        for package, remote in RELEASE_TAG_REMOTES.items()
-        if package in REPOSITORIES
+def read_bundled_release_commits() -> dict[str, str]:
+    manifest_file = DOCS_ROOT / "manifest.json"
+    if not manifest_file.is_file():
+        return {}
+    bundled = json.loads(manifest_file.read_text())
+    return {
+        package: bundled[package]["conformance_engine_commit"]
+        for package in RELEASE_TAG_REMOTES
+        if "conformance_engine_commit" in bundled.get(package, {})
     }
+
+
+def main() -> None:
+    check_drift = "--check-drift" in sys.argv[1:]
+    # --check-drift is the drift check's entry only: it keeps the bundled release
+    # commit instead of resolving a tag, so a bumped master with no tag yet is
+    # not drift. The sync that writes the bundle always resolves the tag.
+    release_commits = (
+        read_bundled_release_commits()
+        if check_drift
+        else {
+            package: read_release_commit(remote, read_version(find_repository(package)))
+            for package, remote in RELEASE_TAG_REMOTES.items()
+            if package in REPOSITORIES
+        }
+    )
     DOCS_ROOT.mkdir(parents=True, exist_ok=True)
     manifest = {
         package: sync(package, site_url) for package, site_url in REPOSITORIES.items()

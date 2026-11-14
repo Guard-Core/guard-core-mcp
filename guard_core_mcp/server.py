@@ -437,7 +437,8 @@ def adapter_setup(
         Field(
             description=(
                 "The language of the adapter. One of python, go, typescript, php, "
-                "rust or jvm. Any other value returns an error object"
+                "rust or jvm (java and kotlin resolve to jvm). Any other value "
+                "returns an error object"
             ),
             examples=["python", "go", "typescript", "php", "rust", "jvm"],
         ),
@@ -480,7 +481,8 @@ def wire_agent(
         Field(
             description=(
                 "The language whose telemetry agent to set up. One of python, go, "
-                "typescript, php, rust or jvm. Any other value returns an error object"
+                "typescript, php, rust or jvm (java and kotlin resolve to jvm). Any "
+                "other value returns an error object"
             ),
             examples=["python", "go", "typescript", "php", "rust", "jvm"],
         ),
