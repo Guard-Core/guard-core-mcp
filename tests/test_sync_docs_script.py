@@ -224,3 +224,77 @@ def test_main_writes_manifest_and_vendors_markdown_for_every_repository(
     }
     assert (tmp_path / "_docs" / "alpha" / "index.md").read_text() == "# alpha\n"
     assert (tmp_path / "_docs" / "beta" / "index.md").read_text() == "# beta\n"
+
+
+def _write_corpus_index(repository: Path) -> None:
+    index = repository / "specs" / "fixtures" / "cases" / "index.json"
+    index.parent.mkdir(parents=True)
+    index.write_text(
+        json.dumps(
+            {
+                "spec_version": "9.8.7",
+                "suites": {
+                    "xss": {"case_count": 22, "kind": "detect"},
+                    "sqli": {"case_count": 39, "kind": "detect"},
+                    "event_stream": {"case_count": 57, "kind": "events"},
+                },
+            }
+        )
+    )
+
+
+def test_read_conformance_counts_the_cases_and_suites_of_the_corpus_index(
+    tmp_path: Path,
+) -> None:
+    _write_corpus_index(tmp_path)
+
+    assert sync_docs.read_conformance(tmp_path, "specs/fixtures/cases/index.json") == {
+        "conformance_cases": "118",
+        "conformance_suites": "3",
+        "conformance_spec_version": "9.8.7",
+    }
+
+
+def test_read_conformance_raises_when_the_corpus_index_is_missing(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(SystemExit, match="corpus index is the source"):
+        sync_docs.read_conformance(tmp_path, "specs/fixtures/cases/index.json")
+
+
+def test_main_writes_the_corpus_counts_into_the_manifest_of_the_engine_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    for package in ("guard-core", "beta"):
+        docs = tmp_path / package / "docs"
+        docs.mkdir(parents=True)
+        (docs / "index.md").write_text(f"# {package}\n")
+        (tmp_path / package / "pyproject.toml").write_text('version = "1.0.0"\n')
+    _write_corpus_index(tmp_path / "guard-core")
+    monkeypatch.chdir(workdir)
+    monkeypatch.setattr(sync_docs, "DOCS_ROOT", tmp_path / "_docs")
+    monkeypatch.setattr(
+        sync_docs,
+        "REPOSITORIES",
+        {
+            "guard-core": "https://engine.example.invalid/",
+            "beta": "https://beta.example.invalid/",
+        },
+    )
+
+    sync_docs.main()
+
+    manifest = json.loads((tmp_path / "_docs" / "manifest.json").read_text())
+    assert manifest["guard-core"] == {
+        "site_url": "https://engine.example.invalid/",
+        "version": "1.0.0",
+        "conformance_cases": "118",
+        "conformance_suites": "3",
+        "conformance_spec_version": "9.8.7",
+    }
+    assert manifest["beta"] == {
+        "site_url": "https://beta.example.invalid/",
+        "version": "1.0.0",
+    }
