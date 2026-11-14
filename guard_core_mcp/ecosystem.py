@@ -1030,6 +1030,205 @@ RUST_ENTRY = LanguageEntry(
     ),
 )
 
+JVM_KTOR_SNIPPET = r"""import com.guardcore.ktor.GuardCore
+import com.guardcore.ktor.GuardRouteDecorator
+import com.guardcore.ktor.SecurityConfigBuilder
+import com.guardcore.ktor.guard
+import com.guardcore.ktor.guardRateLimit
+import io.ktor.server.application.install
+import io.ktor.server.engine.embeddedServer
+
+fun main() {
+    val config = SecurityConfigBuilder().apply {
+        blockedUserAgents = listOf("badbot")
+        enableRateLimiting = true
+    }.build()
+
+    val guard = GuardRouteDecorator(config)
+
+    embeddedServer(CIO, port = 8080) {
+        install(GuardCore) {
+            this.config = config
+            this.decorator = guard
+        }
+        routing {
+            get("/public") { call.respondText("hello") }
+            get("/limited") {
+                call.respondText("limited")
+            }.guardRateLimit(guard, requests = 5, window = 60)
+            get("/admin") {
+                call.respondText("admin")
+            }.guard(guard) {
+                requireIp(whitelist = listOf("10.0.0.1"))
+            }
+        }
+    }.start(wait = true)
+}"""
+
+JVM_SPRING_SNIPPET = r"""@SpringBootApplication
+class App
+
+@RestController
+class Routes {
+    @GuardBypass(checks = ["all"])
+    @GetMapping("/health")
+    fun health() = mapOf("status" to "ok")
+
+    @GuardRateLimit(requests = 5, window = 60)
+    @GetMapping("/api/tight")
+    fun tight() = mapOf("ok" to true)
+}"""
+
+JVM_AGENT_SNIPPET = r"""import com.guardcore.agent.*
+
+fun main() {
+    val cfg = defaultConfig()
+    cfg.apiKey = "your-ingest-api-key"
+    cfg.projectId = "your-project-id"
+    // cfg.endpoint = "https://your-guard-core-app.example.com"
+
+    val agent = GuardAgent.create(cfg)
+    agent.start()
+
+    agent.sendEvent(
+        SecurityEvent(
+            timestamp = null,
+            eventType = "penetration_attempt",
+            ipAddress = "203.0.113.7",
+            method = "GET",
+            endpoint = "/admin",
+            reason = "suspicious pattern",
+        ),
+    )
+    agent.sendMetric(
+        SecurityMetric(
+            timestamp = null,
+            metricType = MetricTypes.REQUEST_COUNT,
+            value = 1.0,
+        ),
+    )
+
+    // ...
+
+    agent.stop() // cancels the loops, then one final flush under the backoff gates
+}"""
+
+JVM_ADAPTER_NOTES = (
+    "Kotlin 2.4.21 on JDK 17; the engine facade com.guard-core:guard-core:4.4.0 "
+    "comes in transitively; no security logic of its own, every decision is "
+    "the engine's; byte-exact engine error shapes; published on Maven Central"
+)
+
+JVM_ENTRY = LanguageEntry(
+    language="jvm",
+    label="JVM",
+    engine=EngineInfo(
+        package="guard-core-jvm",
+        repo="https://github.com/Guard-Core/guard-core-jvm",
+        version="4.4.0",
+        install='implementation("com.guard-core:guard-core:4.4.0")',
+        release_status="published",
+        conformance=(
+            "spec-4.1.0 corpus vendored at conformance/guard-core-spec-4.1.0 "
+            "(375 cases across 21 suites), run by ./gradlew "
+            ":guard-core-conformance:fullCorpusGate, which also checks 9 cost "
+            "budgets, fail-closed on totals"
+        ),
+        notes=(
+            "Gradle multi-module workspace, group com.guard-core, JVM toolchain "
+            "17; two published artifacts: guard-core-engine (framework-free, "
+            "kotlin-stdlib only) and the facade guard-core (the single "
+            "integration artifact: SecurityConfig with 129 fields, the "
+            "17-check pipeline, handlers, event bus, 25 decorator factories); "
+            "versions mirror the guard-core engine release in lockstep, and "
+            "both artifacts answer on Maven Central at 4.4.0"
+        ),
+    ),
+    adapters=[
+        AdapterInfo(
+            package="ktor-guard",
+            repo="https://github.com/Guard-Core/ktor-guard",
+            version="1.1.1",
+            install='implementation("com.guard-core:ktor-guard:1.1.1")',
+            release_status="published",
+            framework="ktor",
+            role="Ktor server plugin (install(GuardCore) with GuardRouteDecorator)",
+            python_counterpart="fastapi-guard",
+            counterpart_rationale=(
+                "a Ktor application plugin that awaits suspend calls "
+                "(GuardCorePlugin.kt:98 GuardRequestHook takes a suspend "
+                "handler; KtorGuardRequest.kt:87 override suspend fun body()), "
+                "the closest analogue to an async ASGI middleware"
+            ),
+            snippet_language="kotlin",
+            snippet=JVM_KTOR_SNIPPET,
+            notes=JVM_ADAPTER_NOTES + "; Ktor 3.x (built against 3.6.0)",
+        ),
+        AdapterInfo(
+            package="spring-boot-guard",
+            repo="https://github.com/Guard-Core/spring-boot-guard",
+            version="1.3.0",
+            install='implementation("com.guard-core:spring-boot-guard:1.3.0")',
+            release_status="published",
+            framework="spring-boot",
+            role=(
+                "Spring Boot auto-configuration (GuardFilter servlet filter, "
+                "Guard* annotations, guard.* properties)"
+            ),
+            python_counterpart="flaskapi-guard",
+            counterpart_rationale=(
+                "a servlet filter (GuardFilter.kt:41 OncePerRequestFilter, "
+                "doFilterInternal at :42; GuardFilter.kt:32 'the servlet "
+                "thread is blocking, so every guard stage runs through "
+                "runBlocking'; ServletGuardRequest.kt:18 wraps "
+                "HttpServletRequest), a synchronous middleware chain"
+            ),
+            snippet_language="kotlin",
+            snippet=JVM_SPRING_SNIPPET,
+            notes=(
+                JVM_ADAPTER_NOTES
+                + "; Spring Boot 3.x WebMVC; configure with guard.* properties "
+                "(for example guard.enable-redis, guard.redis-url, "
+                "guard.blocked-user-agents); Spring Boot dependency management "
+                "overrides the Kotlin and coroutines versions, so align "
+                "kotlin.version 2.4.21 and kotlin-coroutines.version 1.11.0 "
+                "as the README shows"
+            ),
+        ),
+    ],
+    agent=AgentInfo(
+        package="guard-agent-jvm",
+        repo="https://github.com/Guard-Core/guard-agent-jvm",
+        version="3.2.4",
+        install='implementation("com.guard-core:guard-agent-jvm:3.2.4")',
+        release_status="published",
+        semantics=(
+            "Kotlin coroutine agent, a port of guard-agent-go: per-kind buffers "
+            "of 100, 30s flush interval, 0.8 high watermark, drop/block/raise "
+            "overflow, Retry-After-aware backoff (capped at 300s), gzip at or "
+            "above 1024 bytes, 413 split-or-drop, 5-failure circuit breaker, "
+            "optional Redis persistence through Lettuce, dynamic-rules polling "
+            "on dynamicRuleInterval (300s), sensitive-header redaction and "
+            "optional AES-256-GCM encrypted ingest, install id persisted at "
+            "~/.guard-agent/install-id"
+        ),
+        integration=(
+            "the engine is compileOnly, so the artifact carries no engine; "
+            "GuardAgentTelemetry(agent) implements the facade's "
+            "AgentHandlerProtocol sink, wrapped in a CompositeAgentHandler so "
+            "the engine hands every middleware event and metric into the "
+            "buffer; otherwise call sendEvent and sendMetric from your "
+            "handlers, and stop() at shutdown for the final flush"
+        ),
+        snippet_language="kotlin",
+        snippet=JVM_AGENT_SNIPPET,
+        notes=(
+            "published on Maven Central at 3.2.4; signs the uncompressed body; "
+            "set signingSecret to enable X-Payload-Signature"
+        ),
+    ),
+)
+
 PY_FASTAPI_SNIPPET = """from fastapi import FastAPI
 from guard import SecurityMiddleware, SecurityConfig
 
@@ -1148,9 +1347,12 @@ _REFERENCE_CORPUS = {
     "cases": _GUARD_CORE_DOCS["conformance_cases"],
     "suites": _GUARD_CORE_DOCS["conformance_suites"],
 }
+# The release tag's commit, written by scripts/sync_docs.py once guard-core's
+# v<version> exists; None until the manifest carries it.
+_REFERENCE_ENGINE_COMMIT = _GUARD_CORE_DOCS.get("conformance_engine_commit")
 
 # Each port vendors its own copy at conformance/guard-core-spec-4.1.0/cases/
-# index.json (read in the go, ts, php and rs checkouts: spec_version 4.1.0,
+# index.json (read in the go, ts, php, rs and jvm checkouts: spec_version 4.1.0,
 # engine 4.3.2, 21 suites, 375 cases); it stays 4.1.0 until a port re-vendors.
 _PORT_VENDORED_CORPUS = EngineConformance(
     spec_version="4.1.0",
@@ -1257,6 +1459,7 @@ REGISTRY = EcosystemRegistry(
         "typescript": TS_ENTRY,
         "php": PHP_ENTRY,
         "rust": RUST_ENTRY,
+        "jvm": JVM_ENTRY,
     },
     conformance=ConformanceInfo(
         reference="guard-core (Python), the enhanced 4.x detection path",
@@ -1265,7 +1468,7 @@ REGISTRY = EcosystemRegistry(
                 spec_version=_REFERENCE_CORPUS["spec"],
                 cases=int(_REFERENCE_CORPUS["cases"]),
                 suites=int(_REFERENCE_CORPUS["suites"]),
-                engine_commit=None,
+                engine_commit=_REFERENCE_ENGINE_COMMIT,
                 corpus=(
                     "the reference engine's own corpus, read from its index at "
                     "docs sync time: specs/fixtures/cases/index.json"
@@ -1275,6 +1478,7 @@ REGISTRY = EcosystemRegistry(
             "typescript": _PORT_VENDORED_CORPUS,
             "php": _PORT_VENDORED_CORPUS,
             "rust": _PORT_VENDORED_CORPUS,
+            "jvm": _PORT_VENDORED_CORPUS,
         },
         interop=(
             "the redis_interop suite (14 cases) pins the byte-level Redis "
@@ -1359,7 +1563,7 @@ REGISTRY = EcosystemRegistry(
                 "signs the uncompressed body and matches the server contract"
             ),
             (
-                "the Go, TypeScript, PHP and Rust agents sign the uncompressed "
+                "the Go, TypeScript, PHP, Rust and JVM agents sign the uncompressed "
                 "body and match the server contract"
             ),
         ],
@@ -1371,8 +1575,12 @@ def ecosystem() -> JsonObject:
     return dump_json_object(REGISTRY)
 
 
+_LANGUAGE_ALIASES = {"java": "jvm", "kotlin": "jvm"}
+
+
 def _find_language(language: str) -> LanguageEntry | None:
-    return REGISTRY.languages.get(language.strip().lower())
+    needle = language.strip().lower()
+    return REGISTRY.languages.get(_LANGUAGE_ALIASES.get(needle, needle))
 
 
 def _find_adapter(entry: LanguageEntry, framework: str) -> AdapterInfo | None:

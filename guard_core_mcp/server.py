@@ -408,7 +408,8 @@ def ecosystem() -> JsonObject:
     When you already know the language and framework, use adapter_setup for one
     adapter or wire_agent for the telemetry agent instead, which return less.
 
-    Returns the full registry for five languages (python, go, typescript, php, rust).
+    Returns the full registry for six languages (python, go, typescript, php, rust,
+    jvm).
     Each language entry holds its engine (name, install command, version,
     release_status, conformance status), every framework adapter with a verified
     quick-start snippet and the Python adapter it maps to, and its telemetry agent
@@ -435,10 +436,11 @@ def adapter_setup(
         str,
         Field(
             description=(
-                "The language of the adapter. One of python, go, typescript, php "
-                "or rust. Any other value returns an error object"
+                "The language of the adapter. One of python, go, typescript, php, "
+                "rust or jvm (java and kotlin resolve to jvm). Any other value "
+                "returns an error object"
             ),
-            examples=["python", "go", "typescript", "php", "rust"],
+            examples=["python", "go", "typescript", "php", "rust", "jvm"],
         ),
     ],
     framework: Annotated[
@@ -448,7 +450,7 @@ def adapter_setup(
                 "The adapter slug for that language, or the adapter package name. "
                 "An unknown slug returns an error object listing the valid ones"
             ),
-            examples=["fastapi", "gin", "fastify", "laravel", "axum"],
+            examples=["fastapi", "gin", "fastify", "laravel", "axum", "ktor"],
         ),
     ],
 ) -> JsonObject:
@@ -479,9 +481,10 @@ def wire_agent(
         Field(
             description=(
                 "The language whose telemetry agent to set up. One of python, go, "
-                "typescript, php or rust. Any other value returns an error object"
+                "typescript, php, rust or jvm (java and kotlin resolve to jvm). Any "
+                "other value returns an error object"
             ),
-            examples=["python", "go", "typescript", "php", "rust"],
+            examples=["python", "go", "typescript", "php", "rust", "jvm"],
         ),
     ],
     framework: Annotated[

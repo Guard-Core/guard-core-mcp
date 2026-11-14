@@ -9,6 +9,7 @@ from json_access import get, obj, text
 import guard_core_mcp.config
 import guard_core_mcp.detection
 from guard_core_mcp import __version__
+from guard_core_mcp.ecosystem import REGISTRY
 from guard_core_mcp.server import (
     GUARD_DISTRIBUTIONS,
     adapter_setup,
@@ -187,8 +188,10 @@ def test_ecosystem_tool_returns_the_registry() -> None:
         "typescript",
         "php",
         "rust",
+        "jvm",
     }
     assert get(report, "conformance", "engines", "go", "cases") == 375
+    assert get(report, "conformance", "engines", "jvm", "cases") == 375
     assert get(report, "conformance", "engines", "python", "cases") == 767
     assert get(report, "saas", "base_url") == "https://api.guard-core.com"
 
@@ -205,6 +208,16 @@ def test_wire_agent_tool_returns_the_setup() -> None:
 
     assert get(result, "agent", "package") == "guard-agent-php"
     assert "laravel" in text(get(result, "framework_note"))
+
+
+async def test_the_language_tools_name_every_registry_language() -> None:
+    tools = {tool.name: tool for tool in await mcp.list_tools()}
+
+    for name in ("ecosystem", "adapter_setup", "wire_agent"):
+        tool = tools[name]
+        schema = json.dumps(tool.input_schema)
+        for language in REGISTRY.languages:
+            assert language in (tool.description or "") + schema, (name, language)
 
 
 async def test_every_tool_is_documented_for_agents() -> None:

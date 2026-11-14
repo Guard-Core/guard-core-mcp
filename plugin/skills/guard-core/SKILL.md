@@ -1,6 +1,6 @@
 ---
 name: guard-core
-description: Use the Guard Core tools whenever the user asks about the Guard security ecosystem (fastapi-guard, guard-core, guard-agent, or any Guard adapter in Go, TypeScript, PHP or Rust): validating configs, looking up settings, searching documentation, checking whether a request would be blocked, or choosing and wiring adapters.
+description: Use the Guard Core tools whenever the user asks about the Guard security ecosystem (fastapi-guard, guard-core, guard-agent, or any Guard adapter in Go, TypeScript, PHP, Rust or the JVM): validating configs, looking up settings, searching documentation, checking whether a request would be blocked, or choosing and wiring adapters.
 ---
 
 Pick the tool by the question being asked:

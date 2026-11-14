@@ -223,7 +223,8 @@ sync-docs:
 
 # Check the vendored docs are in sync with their source repos
 .PHONY: check-docs-drift
-check-docs-drift: sync-docs
+check-docs-drift:
+	@uv run python scripts/sync_docs.py --check-drift
 	@DRIFT="$$(git status --porcelain guard_core_mcp/_docs)"; \
 	if [ -n "$$DRIFT" ]; then \
 		echo "$$DRIFT"; \

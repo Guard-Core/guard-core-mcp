@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -273,6 +275,7 @@ def test_main_writes_the_corpus_counts_into_the_manifest_of_the_engine_only(
         (docs / "index.md").write_text(f"# {package}\n")
         (tmp_path / package / "pyproject.toml").write_text('version = "1.0.0"\n')
     _write_corpus_index(tmp_path / "guard-core")
+    _stub_ls_remote(monkeypatch, f"{COMMIT}\trefs/tags/v1.0.0\n")
     monkeypatch.chdir(workdir)
     monkeypatch.setattr(sync_docs, "DOCS_ROOT", tmp_path / "_docs")
     monkeypatch.setattr(
@@ -290,6 +293,7 @@ def test_main_writes_the_corpus_counts_into_the_manifest_of_the_engine_only(
     assert manifest["guard-core"] == {
         "site_url": "https://engine.example.invalid/",
         "version": "1.0.0",
+        "conformance_engine_commit": COMMIT,
         "conformance_cases": "118",
         "conformance_suites": "3",
         "conformance_spec_version": "9.8.7",
@@ -298,3 +302,159 @@ def test_main_writes_the_corpus_counts_into_the_manifest_of_the_engine_only(
         "site_url": "https://beta.example.invalid/",
         "version": "1.0.0",
     }
+
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+TAG_OBJECT = "fedcba9876543210fedcba9876543210fedcba98"
+
+
+def _stub_ls_remote(
+    monkeypatch: pytest.MonkeyPatch, stdout: str, returncode: int = 0
+) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    def fake_run(
+        command: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, returncode, stdout, "no route")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return calls
+
+
+def test_read_release_commit_returns_the_commit_the_annotated_tag_peels_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _stub_ls_remote(
+        monkeypatch,
+        f"{TAG_OBJECT}\trefs/tags/v5.0.0\n{COMMIT}\trefs/tags/v5.0.0^{{}}\n",
+    )
+
+    assert sync_docs.read_release_commit("https://example.invalid/r.git", "5.0.0") == (
+        COMMIT
+    )
+    assert calls == [
+        [
+            "git",
+            "ls-remote",
+            "https://example.invalid/r.git",
+            "refs/tags/v5.0.0",
+            "refs/tags/v5.0.0^{}",
+        ]
+    ]
+
+
+def test_read_release_commit_returns_the_commit_of_a_lightweight_tag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_ls_remote(monkeypatch, f"{COMMIT}\trefs/tags/v5.0.0\n")
+
+    assert sync_docs.read_release_commit("https://example.invalid/r.git", "5.0.0") == (
+        COMMIT
+    )
+
+
+def test_read_release_commit_refuses_a_missing_tag_and_names_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_ls_remote(monkeypatch, "")
+
+    with pytest.raises(SystemExit, match="tag v5.0.0 not found"):
+        sync_docs.read_release_commit("https://example.invalid/r.git", "5.0.0")
+
+
+def test_read_release_commit_refuses_when_ls_remote_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_ls_remote(monkeypatch, "", returncode=128)
+
+    with pytest.raises(SystemExit, match="ls-remote .* failed: no route"):
+        sync_docs.read_release_commit("https://example.invalid/r.git", "5.0.0")
+
+
+def test_main_writes_nothing_when_the_engine_release_tag_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    docs = tmp_path / "guard-core" / "docs"
+    docs.mkdir(parents=True)
+    (docs / "index.md").write_text("# guard-core\n")
+    (tmp_path / "guard-core" / "pyproject.toml").write_text('version = "5.0.0"\n')
+    _write_corpus_index(tmp_path / "guard-core")
+    _stub_ls_remote(monkeypatch, "")
+    monkeypatch.chdir(workdir)
+    monkeypatch.setattr(sync_docs, "DOCS_ROOT", tmp_path / "_docs")
+    monkeypatch.setattr(
+        sync_docs, "REPOSITORIES", {"guard-core": "https://engine.example.invalid/"}
+    )
+
+    with pytest.raises(SystemExit, match="tag v5.0.0 not found"):
+        sync_docs.main()
+
+    assert not (tmp_path / "_docs").exists()
+
+
+def _engine_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    docs = tmp_path / "guard-core" / "docs"
+    docs.mkdir(parents=True)
+    (docs / "index.md").write_text("# guard-core\n")
+    (tmp_path / "guard-core" / "pyproject.toml").write_text('version = "5.0.0"\n')
+    _write_corpus_index(tmp_path / "guard-core")
+    monkeypatch.chdir(workdir)
+    monkeypatch.setattr(sync_docs, "DOCS_ROOT", tmp_path / "_docs")
+    monkeypatch.setattr(
+        sync_docs, "REPOSITORIES", {"guard-core": "https://engine.example.invalid/"}
+    )
+    return tmp_path / "_docs" / "manifest.json"
+
+
+def test_the_drift_check_passes_on_a_bumped_master_with_no_release_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest_file = _engine_checkout(tmp_path, monkeypatch)
+    calls = _stub_ls_remote(monkeypatch, "")
+    monkeypatch.setattr(sys, "argv", ["sync_docs.py", "--check-drift"])
+    sync_docs.main()
+
+    assert calls == []
+    assert (
+        "conformance_engine_commit"
+        not in json.loads(manifest_file.read_text())["guard-core"]
+    )
+
+
+def test_a_commit_written_by_the_real_sync_is_not_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest_file = _engine_checkout(tmp_path, monkeypatch)
+    _stub_ls_remote(monkeypatch, f"{COMMIT}\trefs/tags/v5.0.0\n")
+    monkeypatch.setattr(sys, "argv", ["sync_docs.py"])
+    sync_docs.main()
+    written = manifest_file.read_bytes()
+    calls = _stub_ls_remote(monkeypatch, "")
+    monkeypatch.setattr(sys, "argv", ["sync_docs.py", "--check-drift"])
+    sync_docs.main()
+
+    assert calls == []
+    assert manifest_file.read_bytes() == written
+    assert json.loads(written)["guard-core"]["conformance_engine_commit"] == COMMIT
+
+
+def test_only_the_drift_entries_pass_the_drift_flag() -> None:
+    root = SCRIPT_PATH.parent.parent
+    makefile = (root / "Makefile").read_text()
+    drift_target = makefile.split("check-docs-drift:", 1)[1].split("\n\n", 1)[0]
+    sync_target = makefile.split("sync-docs:", 1)[1].split("\n\n", 1)[0]
+    ci_step = (
+        (root / ".github" / "workflows" / "ci.yml")
+        .read_text()
+        .split("Check vendored docs are current", 1)[1]
+    )
+
+    assert "sync_docs.py --check-drift" in drift_target
+    assert "--check-drift" not in sync_target
+    assert "sync_docs.py --check-drift" in ci_step

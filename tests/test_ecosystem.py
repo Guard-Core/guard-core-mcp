@@ -1,5 +1,7 @@
+import importlib.util
 from collections.abc import Iterator
 
+import pytest
 from json_access import get, text
 
 from guard_core_mcp import docs as docs_module
@@ -14,7 +16,15 @@ from guard_core_mcp.ecosystem import (
     wire_agent,
 )
 
-EXPECTED_LANGUAGES = {"python", "go", "typescript", "php", "rust"}
+EXPECTED_LANGUAGES = {"python", "go", "typescript", "php", "rust", "jvm"}
+ADAPTERS_PER_LANGUAGE = {
+    "python": 4,
+    "go": 4,
+    "typescript": 4,
+    "php": 4,
+    "rust": 4,
+    "jvm": 2,
+}
 
 SNIPPET_API_NAMES = {
     "nethttp-guard": "nethttp.New(engine)",
@@ -33,6 +43,8 @@ SNIPPET_API_NAMES = {
     "axum-guard-rs": "with_guard(",
     "actix-guard-rs": "GuardTransform::new(",
     "rocket-guard-rs": "GuardFairing::new(",
+    "ktor-guard": "install(GuardCore)",
+    "spring-boot-guard": "@GuardRateLimit(",
     "fastapi-guard": "app.add_middleware(SecurityMiddleware, config=config)",
     "flaskapi-guard": "FlaskAPIGuard(app, config=config)",
     "djapi-guard": "GUARD_SECURITY_CONFIG",
@@ -44,6 +56,7 @@ AGENT_SNIPPET_NAMES = {
     "typescript": "new GuardAgent({",
     "php": "AgentConfigResolver::resolve([",
     "rust": "AgentConfig::new(",
+    "jvm": "GuardAgent.create(cfg)",
     "python": "agent_api_key=api_key",
 }
 
@@ -59,7 +72,7 @@ def test_registry_covers_every_language_with_engine_adapters_and_agent() -> None
     for entry in REGISTRY.languages.values():
         assert entry.engine.package
         assert entry.agent.package
-        assert len(entry.adapters) == 4
+        assert len(entry.adapters) == ADAPTERS_PER_LANGUAGE[entry.language]
 
 
 def test_every_package_declares_a_known_release_status() -> None:
@@ -195,6 +208,31 @@ def test_registry_records_the_rust_engine_facts() -> None:
     assert rust.agent.release_status == "published"
 
 
+def test_registry_records_the_jvm_engine_facts() -> None:
+    jvm = REGISTRY.languages["jvm"]
+
+    assert jvm.engine.package == "guard-core-jvm"
+    assert jvm.engine.version == "4.4.0"
+    assert jvm.engine.release_status == "published"
+    assert jvm.engine.install == 'implementation("com.guard-core:guard-core:4.4.0")'
+    assert "375 cases across 21 suites" in jvm.engine.conformance
+    assert "fullCorpusGate" in jvm.engine.conformance
+
+    versions = {adapter.package: adapter.version for adapter in jvm.adapters}
+    assert versions == {"ktor-guard": "1.1.1", "spring-boot-guard": "1.3.0"}
+    for adapter in jvm.adapters:
+        assert adapter.release_status == "published"
+        assert adapter.install == (
+            f'implementation("com.guard-core:{adapter.package}:{adapter.version}")'
+        )
+        assert adapter.snippet_language == "kotlin"
+
+    assert jvm.agent.package == "guard-agent-jvm"
+    assert jvm.agent.version == "3.2.4"
+    assert jvm.agent.release_status == "published"
+    assert jvm.agent.install == 'implementation("com.guard-core:guard-agent-jvm:3.2.4")'
+
+
 def test_registry_records_the_python_engine_facts() -> None:
     python = REGISTRY.languages["python"]
 
@@ -222,12 +260,12 @@ def test_conformance_is_per_engine() -> None:
     conformance = REGISTRY.conformance
     synced = docs_module.manifest()["guard-core"]
 
-    assert set(conformance.engines) == {"python", "go", "typescript", "php", "rust"}
+    assert set(conformance.engines) == EXPECTED_LANGUAGES
     python = conformance.engines["python"]
     assert python.spec_version == synced["conformance_spec_version"]
     assert python.cases == int(synced["conformance_cases"])
     assert python.suites == int(synced["conformance_suites"])
-    for port in ("go", "typescript", "php", "rust"):
+    for port in ("go", "typescript", "php", "rust", "jvm"):
         vendored = conformance.engines[port]
         assert vendored.spec_version == "4.1.0"
         assert vendored.cases == 375
@@ -361,6 +399,15 @@ def test_wire_agent_reports_an_unknown_framework() -> None:
     assert "tower" in text(get(result, "error"))
 
 
+def test_the_jvm_adapters_resolve_by_slug() -> None:
+    assert get(adapter_setup("jvm", "ktor"), "adapter", "package") == "ktor-guard"
+    assert (
+        get(adapter_setup("JVM", "spring-boot"), "adapter", "package")
+        == "spring-boot-guard"
+    )
+    assert get(wire_agent("jvm", "ktor"), "agent", "package") == "guard-agent-jvm"
+
+
 def test_ecosystem_module_exposes_the_registry_for_the_server() -> None:
     assert ecosystem_module.REGISTRY is REGISTRY
 
@@ -381,3 +428,39 @@ def test_the_python_reference_conformance_text_carries_the_synced_corpus_counts(
         conformance
     )
     assert "375" not in conformance
+
+
+def test_the_python_engine_commit_is_what_the_synced_manifest_records() -> None:
+    synced = docs_module.manifest()["guard-core"]
+
+    python = REGISTRY.conformance.engines["python"]
+    assert python.engine_commit == synced.get("conformance_engine_commit")
+
+
+def test_the_python_engine_commit_follows_a_commit_written_by_the_sync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    synced = docs_module.manifest()
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    monkeypatch.setattr(
+        docs_module,
+        "manifest",
+        lambda: {
+            **synced,
+            "guard-core": {**synced["guard-core"], "conformance_engine_commit": commit},
+        },
+    )
+    spec = importlib.util.spec_from_file_location(
+        "ecosystem_probe", ecosystem_module.__file__
+    )
+    assert spec is not None and spec.loader is not None
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+
+    assert probe.REGISTRY.conformance.engines["python"].engine_commit == commit
+
+
+def test_java_and_kotlin_resolve_to_the_jvm_entry_in_every_language_tool() -> None:
+    for alias in ("java", " Kotlin "):
+        assert get(adapter_setup(alias, "ktor"), "language") == "jvm"
+        assert get(wire_agent(alias), "language") == "jvm"
