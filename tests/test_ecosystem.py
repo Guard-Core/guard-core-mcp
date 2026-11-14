@@ -2,6 +2,7 @@ from collections.abc import Iterator
 
 from json_access import get, text
 
+from guard_core_mcp import docs as docs_module
 from guard_core_mcp import ecosystem as ecosystem_module
 from guard_core_mcp.ecosystem import (
     PYTHON_FAMILY_VERSIONS,
@@ -336,3 +337,21 @@ def test_wire_agent_reports_an_unknown_framework() -> None:
 
 def test_ecosystem_module_exposes_the_registry_for_the_server() -> None:
     assert ecosystem_module.REGISTRY is REGISTRY
+
+
+def test_the_python_reference_conformance_text_carries_the_synced_corpus_counts() -> (
+    None
+):
+    synced = docs_module.manifest()["guard-core"]
+    cases = synced.get("conformance_cases")
+    suites = synced.get("conformance_suites")
+    spec = synced.get("conformance_spec_version")
+
+    assert cases is not None
+    assert suites is not None
+    assert spec is not None
+    conformance = REGISTRY.languages["python"].engine.conformance
+    assert f"spec-{spec} fixture corpus ({cases} cases across {suites} suites)" in (
+        conformance
+    )
+    assert "375" not in conformance

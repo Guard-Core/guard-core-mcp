@@ -17,6 +17,12 @@ DOCS_SUBDIRS = {
     "guard-core-ts": "src/content/docs",
 }
 
+# Repos whose fixture corpus index gives the conformance counts the registry
+# quotes; the counts are read at sync time, never typed into ecosystem.py.
+CONFORMANCE_INDEXES = {
+    "guard-core": "specs/fixtures/cases/index.json",
+}
+
 PACKAGE_ROOT = Path(__file__).parent.parent / "guard_core_mcp"
 DOCS_ROOT = PACKAGE_ROOT / "_docs"
 VERSION_PATTERN = re.compile(r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
@@ -65,6 +71,19 @@ def read_version(repository: Path) -> str:
     raise SystemExit(f"no version source found in {repository}")
 
 
+def read_conformance(repository: Path, index_path: str) -> dict[str, str]:
+    index_file = repository / index_path
+    if not index_file.is_file():
+        raise SystemExit(f"{index_file} not found; the corpus index is the source")
+    index = json.loads(index_file.read_text())
+    suites = index["suites"]
+    return {
+        "conformance_cases": str(sum(suite["case_count"] for suite in suites.values())),
+        "conformance_suites": str(len(suites)),
+        "conformance_spec_version": str(index["spec_version"]),
+    }
+
+
 def sync(package: str, site_url: str) -> dict[str, str]:
     repository = find_repository(package)
     source = repository / "docs" / DOCS_SUBDIRS.get(package, "")
@@ -87,6 +106,11 @@ def main() -> None:
     manifest = {
         package: sync(package, site_url) for package, site_url in REPOSITORIES.items()
     }
+    for package, index_path in CONFORMANCE_INDEXES.items():
+        if package in manifest:
+            manifest[package].update(
+                read_conformance(find_repository(package), index_path)
+            )
     (DOCS_ROOT / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     )

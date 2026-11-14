@@ -13,6 +13,7 @@ ___
 Unreleased
 ----------
 
+- **Fixed** - **The `ecosystem` tool quotes the Python reference engine's conformance counts from the synced corpus index.** The text said "375 cases across 21 suites" for the reference implementation, a number that no code read from anywhere. `scripts/sync_docs.py` now reads `specs/fixtures/cases/index.json` of the sibling guard-core checkout and writes the case count, suite count and spec version into the bundled `manifest.json`, and the registry builds that sentence from there, so a re-sync keeps it true. The ports' entries still describe the frozen spec-4.1.0 corpus they vendor.
 - **Fixed** - **The hosted image's base is `python:3.14-slim` digest 9aaa474097d0 and its runtime stage upgrades only `zlib1g`.** The older base carried `apt` 3.0.3 (CVE-2026-109518) and `zlib1g` `+b1` (CVE-2026-76844, CVE-2026-85091, CVE-2026-27171); the new digest fixes apt and the runtime stage runs `apt-get install --only-upgrade zlib1g`, then fails the build unless the installed version is at least `1:1.3.dfsg+really1.3.1-1+deb13u1`. Drop the line once the base ships that version.
 - **Fixed** - **The `hosted` extra's `guard-core` floor is `>=5.0.0,<6`.** The hosted server runs against the guard-core 5.0.0 engine, so the extra no longer admits 4.4.x. The lock follows the floor once guard-core 5.0.0 is published.
 

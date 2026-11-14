@@ -1,5 +1,6 @@
 from pydantic import BaseModel
 
+from guard_core_mcp import docs as docs_module
 from guard_core_mcp.json_types import JsonObject, dump_json_object
 
 
@@ -1137,6 +1138,13 @@ def _python_adapter(
     )
 
 
+_GUARD_CORE_DOCS = docs_module.manifest()["guard-core"]
+_REFERENCE_CORPUS = {
+    "spec": _GUARD_CORE_DOCS["conformance_spec_version"],
+    "cases": _GUARD_CORE_DOCS["conformance_cases"],
+    "suites": _GUARD_CORE_DOCS["conformance_suites"],
+}
+
 PY_ENTRY = LanguageEntry(
     language="python",
     label="Python",
@@ -1147,10 +1155,10 @@ PY_ENTRY = LanguageEntry(
         install="uv add guard-core",
         release_status="published",
         conformance=(
-            "reference implementation: the spec-4.1.0 fixture corpus (375 "
-            "cases across 21 suites) ships inside this repo at "
-            "specs/fixtures/, generated from the 4.3.2 engine (commit "
-            "37b6a132) and carried by 4.4.0"
+            f"reference implementation: the spec-{_REFERENCE_CORPUS['spec']} "
+            f"fixture corpus ({_REFERENCE_CORPUS['cases']} cases across "
+            f"{_REFERENCE_CORPUS['suites']} suites) ships inside this repo at "
+            "specs/fixtures/"
         ),
         notes=(
             "import name guard_core; the async tree is the authored source and "
