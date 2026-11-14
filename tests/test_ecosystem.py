@@ -218,17 +218,43 @@ def test_registry_records_the_python_engine_facts() -> None:
     assert python.agent.release_status == "published"
 
 
-def test_conformance_block_pins_the_frozen_corpus() -> None:
+def test_conformance_is_per_engine() -> None:
     conformance = REGISTRY.conformance
+    synced = docs_module.manifest()["guard-core"]
 
-    assert conformance.spec_version == "4.1.0"
-    assert conformance.cases == 375
-    assert conformance.suites == 21
-    assert conformance.engine_commit == "37b6a132b7df974f0ea014f3100fd90a76e1ebc5"
+    assert set(conformance.engines) == {"python", "go", "typescript", "php", "rust"}
+    python = conformance.engines["python"]
+    assert python.spec_version == synced["conformance_spec_version"]
+    assert python.cases == int(synced["conformance_cases"])
+    assert python.suites == int(synced["conformance_suites"])
+    for port in ("go", "typescript", "php", "rust"):
+        vendored = conformance.engines[port]
+        assert vendored.spec_version == "4.1.0"
+        assert vendored.cases == 375
+        assert vendored.suites == 21
+        assert vendored.engine_commit == "37b6a132b7df974f0ea014f3100fd90a76e1ebc5"
+        assert "xss 22" in vendored.corpus
+        assert "ip_control 12" in vendored.corpus
     assert "redis_interop" in conformance.interop
-    assert "xss 22" in conformance.corpus
-    assert "ip_control 12" in conformance.corpus
     assert conformance.reference.startswith("guard-core (Python)")
+
+
+def test_no_sentence_says_every_engine_vendors_the_same_corpus() -> None:
+    texts = list(_every_string(ecosystem()))
+
+    assert not [t for t in texts if "every engine vendors" in t]
+    assert not [t for t in texts if "every engine is tested against" in t]
+
+
+def _every_string(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _every_string(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _every_string(item)
 
 
 def test_saas_block_documents_the_ingestion_contract() -> None:

@@ -188,7 +188,8 @@ def test_ecosystem_tool_returns_the_registry() -> None:
         "php",
         "rust",
     }
-    assert get(report, "conformance", "cases") == 375
+    assert get(report, "conformance", "engines", "go", "cases") == 375
+    assert get(report, "conformance", "engines", "python", "cases") == 767
     assert get(report, "saas", "base_url") == "https://api.guard-core.com"
 
 

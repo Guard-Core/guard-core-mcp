@@ -50,13 +50,17 @@ class LanguageEntry(BaseModel):
     agent: AgentInfo
 
 
-class ConformanceInfo(BaseModel):
-    reference: str
+class EngineConformance(BaseModel):
     spec_version: str
     cases: int
     suites: int
-    engine_commit: str
+    engine_commit: str | None
     corpus: str
+
+
+class ConformanceInfo(BaseModel):
+    reference: str
+    engines: dict[str, EngineConformance]
     interop: str
 
 
@@ -1145,6 +1149,27 @@ _REFERENCE_CORPUS = {
     "suites": _GUARD_CORE_DOCS["conformance_suites"],
 }
 
+# Each port vendors its own copy at conformance/guard-core-spec-4.1.0/cases/
+# index.json (read in the go, ts, php and rs checkouts: spec_version 4.1.0,
+# engine 4.3.2, 21 suites, 375 cases); it stays 4.1.0 until a port re-vendors.
+_PORT_VENDORED_CORPUS = EngineConformance(
+    spec_version="4.1.0",
+    cases=375,
+    suites=21,
+    engine_commit="37b6a132b7df974f0ea014f3100fd90a76e1ebc5",
+    corpus=(
+        "the frozen spec-4.1.0 fixture corpus vendored in the port, generated "
+        "from the reference engine 4.3.2: 13 detect suites (193 "
+        "cases: xss 22, sqli 22, cmd_injection 18, misc_injection 29, "
+        "inclusion_sensitive_recon 18, path_traversal 10, context_matrix 9, "
+        "benign 15, encoding 8, boundaries 8, semantic 6, binary_bodies 19, "
+        "cost_bodies 9), 5 pipeline suites (35 cases: ip_control 12, "
+        "rate_limits 5, detection_response 8, headers_cors 7, "
+        "behavior_rules 3), event_stream 39, redis_interop 14 and "
+        "safety_gates 94"
+    ),
+)
+
 PY_ENTRY = LanguageEntry(
     language="python",
     label="Python",
@@ -1235,21 +1260,22 @@ REGISTRY = EcosystemRegistry(
     },
     conformance=ConformanceInfo(
         reference="guard-core (Python), the enhanced 4.x detection path",
-        spec_version="4.1.0",
-        cases=375,
-        suites=21,
-        engine_commit="37b6a132b7df974f0ea014f3100fd90a76e1ebc5",
-        corpus=(
-            "every engine vendors the same frozen spec-4.1.0 fixture corpus, "
-            "generated from the reference engine 4.3.2: 13 detect suites (193 "
-            "cases: xss 22, sqli 22, cmd_injection 18, misc_injection 29, "
-            "inclusion_sensitive_recon 18, path_traversal 10, context_matrix 9, "
-            "benign 15, encoding 8, boundaries 8, semantic 6, binary_bodies 19, "
-            "cost_bodies 9), 5 pipeline suites (35 cases: ip_control 12, "
-            "rate_limits 5, detection_response 8, headers_cors 7, "
-            "behavior_rules 3), event_stream 39, redis_interop 14 and "
-            "safety_gates 94"
-        ),
+        engines={
+            "python": EngineConformance(
+                spec_version=_REFERENCE_CORPUS["spec"],
+                cases=int(_REFERENCE_CORPUS["cases"]),
+                suites=int(_REFERENCE_CORPUS["suites"]),
+                engine_commit=None,
+                corpus=(
+                    "the reference engine's own corpus, read from its index at "
+                    "docs sync time: specs/fixtures/cases/index.json"
+                ),
+            ),
+            "go": _PORT_VENDORED_CORPUS,
+            "typescript": _PORT_VENDORED_CORPUS,
+            "php": _PORT_VENDORED_CORPUS,
+            "rust": _PORT_VENDORED_CORPUS,
+        },
         interop=(
             "the redis_interop suite (14 cases) pins the byte-level Redis "
             "surface in every port, and guard-core's interop/ harness runs the "
