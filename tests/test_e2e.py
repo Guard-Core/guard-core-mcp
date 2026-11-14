@@ -62,6 +62,7 @@ async def test_ecosystem_tools_answer_over_the_protocol() -> None:
         "typescript",
         "php",
         "rust",
+        "jvm",
     }
     assert get(setup, "adapter", "package") == "gin-guard"
     assert get(agent, "agent", "package") == "guard-agent-php"

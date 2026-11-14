@@ -54,7 +54,7 @@ ___
 
 ## Ecosystem
 
-Guard Core is the Python engine. Framework adapters are thin wrappers that translate native request/response types into Guard Core's protocols. The telemetry agents ship security events and metrics to the monitoring backend. Parallel engine implementations exist for Go, PHP, TypeScript (on npm), and Rust (on crates.io) - all ports of the same reference semantics, conformance-tested against the shared adversarial corpus.
+Guard Core is the Python engine. Framework adapters are thin wrappers that translate native request/response types into Guard Core's protocols. The telemetry agents ship security events and metrics to the monitoring backend. Parallel engine implementations exist for Go, PHP, TypeScript (on npm), Rust (on crates.io) and the JVM (on Maven Central) - all ports of the same reference semantics, conformance-tested against the shared adversarial corpus.
 
 ### Python
 
@@ -120,6 +120,17 @@ Published on crates.io. **Production-ready.**
 | [rocket-guard-rs](https://github.com/Guard-Core/rocket-guard-rs) | Rocket adapter | [![crates.io](https://img.shields.io/crates/v/rocket-guard-rs)](https://crates.io/crates/rocket-guard-rs) |
 | [guard-agent-rs](https://github.com/Guard-Core/guard-agent-rs) | Telemetry agent | [![crates.io](https://img.shields.io/crates/v/guard-agent-rs)](https://crates.io/crates/guard-agent-rs) |
 
+### JVM
+
+Published on Maven Central under the `com.guard-core` group. **Production-ready.**
+
+| Package | Role | Maven Central |
+|---|---|---|
+| [guard-core](https://github.com/Guard-Core/guard-core-jvm) | Core engine facade (consumer entry point), with the `guard-core-engine` artifact | [![Maven Central](https://img.shields.io/maven-central/v/com.guard-core/guard-core)](https://central.sonatype.com/artifact/com.guard-core/guard-core) |
+| [ktor-guard](https://github.com/Guard-Core/ktor-guard) | Ktor adapter | [![Maven Central](https://img.shields.io/maven-central/v/com.guard-core/ktor-guard)](https://central.sonatype.com/artifact/com.guard-core/ktor-guard) |
+| [spring-boot-guard](https://github.com/Guard-Core/spring-boot-guard) | Spring Boot adapter | [![Maven Central](https://img.shields.io/maven-central/v/com.guard-core/spring-boot-guard)](https://central.sonatype.com/artifact/com.guard-core/spring-boot-guard) |
+| [guard-agent-jvm](https://github.com/Guard-Core/guard-agent-jvm) | Telemetry agent | [![Maven Central](https://img.shields.io/maven-central/v/com.guard-core/guard-agent-jvm)](https://central.sonatype.com/artifact/com.guard-core/guard-agent-jvm) |
+
 ### AI Coding Agents
 
 | Package | Role | PyPI |
@@ -164,7 +175,7 @@ claude mcp add guard-core -- uv run guard-core-mcp
 | `search_docs` | Where do the docs cover this |
 | `get_doc` | The full text of one documentation page |
 | `check_payload` | Would this request be blocked, and by which pattern |
-| `ecosystem` | The full registry matrix: 5 languages, engines, adapters, agents, conformance, SaaS contract |
+| `ecosystem` | The full registry matrix: 6 languages, engines, adapters, agents, conformance, SaaS contract |
 | `adapter_setup` | Install plus a verified minimal integration for one adapter (e.g. `go` + `gin`) |
 | `wire_agent` | How to set up the telemetry agent for a language, including the ingestion contract |
 

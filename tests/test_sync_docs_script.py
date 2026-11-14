@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -273,6 +274,7 @@ def test_main_writes_the_corpus_counts_into_the_manifest_of_the_engine_only(
         (docs / "index.md").write_text(f"# {package}\n")
         (tmp_path / package / "pyproject.toml").write_text('version = "1.0.0"\n')
     _write_corpus_index(tmp_path / "guard-core")
+    _stub_ls_remote(monkeypatch, f"{COMMIT}\trefs/tags/v1.0.0\n")
     monkeypatch.chdir(workdir)
     monkeypatch.setattr(sync_docs, "DOCS_ROOT", tmp_path / "_docs")
     monkeypatch.setattr(
@@ -290,6 +292,7 @@ def test_main_writes_the_corpus_counts_into_the_manifest_of_the_engine_only(
     assert manifest["guard-core"] == {
         "site_url": "https://engine.example.invalid/",
         "version": "1.0.0",
+        "conformance_engine_commit": COMMIT,
         "conformance_cases": "118",
         "conformance_suites": "3",
         "conformance_spec_version": "9.8.7",
@@ -298,3 +301,95 @@ def test_main_writes_the_corpus_counts_into_the_manifest_of_the_engine_only(
         "site_url": "https://beta.example.invalid/",
         "version": "1.0.0",
     }
+
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+TAG_OBJECT = "fedcba9876543210fedcba9876543210fedcba98"
+
+
+def _stub_ls_remote(
+    monkeypatch: pytest.MonkeyPatch, stdout: str, returncode: int = 0
+) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    def fake_run(
+        command: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, returncode, stdout, "no route")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return calls
+
+
+def test_read_release_commit_returns_the_commit_the_annotated_tag_peels_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _stub_ls_remote(
+        monkeypatch,
+        f"{TAG_OBJECT}\trefs/tags/v5.0.0\n{COMMIT}\trefs/tags/v5.0.0^{{}}\n",
+    )
+
+    assert sync_docs.read_release_commit("https://example.invalid/r.git", "5.0.0") == (
+        COMMIT
+    )
+    assert calls == [
+        [
+            "git",
+            "ls-remote",
+            "https://example.invalid/r.git",
+            "refs/tags/v5.0.0",
+            "refs/tags/v5.0.0^{}",
+        ]
+    ]
+
+
+def test_read_release_commit_returns_the_commit_of_a_lightweight_tag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_ls_remote(monkeypatch, f"{COMMIT}\trefs/tags/v5.0.0\n")
+
+    assert sync_docs.read_release_commit("https://example.invalid/r.git", "5.0.0") == (
+        COMMIT
+    )
+
+
+def test_read_release_commit_refuses_a_missing_tag_and_names_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_ls_remote(monkeypatch, "")
+
+    with pytest.raises(SystemExit, match="tag v5.0.0 not found"):
+        sync_docs.read_release_commit("https://example.invalid/r.git", "5.0.0")
+
+
+def test_read_release_commit_refuses_when_ls_remote_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_ls_remote(monkeypatch, "", returncode=128)
+
+    with pytest.raises(SystemExit, match="ls-remote .* failed: no route"):
+        sync_docs.read_release_commit("https://example.invalid/r.git", "5.0.0")
+
+
+def test_main_writes_nothing_when_the_engine_release_tag_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    docs = tmp_path / "guard-core" / "docs"
+    docs.mkdir(parents=True)
+    (docs / "index.md").write_text("# guard-core\n")
+    (tmp_path / "guard-core" / "pyproject.toml").write_text('version = "5.0.0"\n')
+    _write_corpus_index(tmp_path / "guard-core")
+    _stub_ls_remote(monkeypatch, "")
+    monkeypatch.chdir(workdir)
+    monkeypatch.setattr(sync_docs, "DOCS_ROOT", tmp_path / "_docs")
+    monkeypatch.setattr(
+        sync_docs, "REPOSITORIES", {"guard-core": "https://engine.example.invalid/"}
+    )
+
+    with pytest.raises(SystemExit, match="tag v5.0.0 not found"):
+        sync_docs.main()
+
+    assert not (tmp_path / "_docs").exists()

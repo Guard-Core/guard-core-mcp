@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -21,6 +22,13 @@ DOCS_SUBDIRS = {
 # quotes; the counts are read at sync time, never typed into ecosystem.py.
 CONFORMANCE_INDEXES = {
     "guard-core": "specs/fixtures/cases/index.json",
+}
+
+# Repos whose release tag v<version> is resolved at sync time, with the remote
+# asked for it. The commit is what the registry quotes for that engine; it is
+# never a working-tree HEAD, and a version with no tag stops the sync.
+RELEASE_TAG_REMOTES = {
+    "guard-core": "https://github.com/Guard-Core/guard-core.git",
 }
 
 PACKAGE_ROOT = Path(__file__).parent.parent / "guard_core_mcp"
@@ -84,6 +92,29 @@ def read_conformance(repository: Path, index_path: str) -> dict[str, str]:
     }
 
 
+def read_release_commit(remote: str, version: str) -> str:
+    tag = f"refs/tags/v{version}"
+    peeled = f"{tag}^{{}}"
+    result = subprocess.run(
+        ["git", "ls-remote", remote, tag, peeled],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(f"git ls-remote {remote} failed: {result.stderr.strip()}")
+    refs = {
+        name: commit
+        for commit, name in (line.split("\t") for line in result.stdout.splitlines())
+    }
+    commit = refs.get(peeled) or refs.get(tag)
+    if commit is None:
+        raise SystemExit(
+            f"tag v{version} not found on {remote}; tag the release before syncing"
+        )
+    return commit
+
+
 def sync(package: str, site_url: str) -> dict[str, str]:
     repository = find_repository(package)
     source = repository / "docs" / DOCS_SUBDIRS.get(package, "")
@@ -102,6 +133,11 @@ def sync(package: str, site_url: str) -> dict[str, str]:
 
 
 def main() -> None:
+    release_commits = {
+        package: read_release_commit(remote, read_version(find_repository(package)))
+        for package, remote in RELEASE_TAG_REMOTES.items()
+        if package in REPOSITORIES
+    }
     DOCS_ROOT.mkdir(parents=True, exist_ok=True)
     manifest = {
         package: sync(package, site_url) for package, site_url in REPOSITORIES.items()
@@ -111,6 +147,8 @@ def main() -> None:
             manifest[package].update(
                 read_conformance(find_repository(package), index_path)
             )
+    for package, commit in release_commits.items():
+        manifest[package]["conformance_engine_commit"] = commit
     (DOCS_ROOT / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     )
