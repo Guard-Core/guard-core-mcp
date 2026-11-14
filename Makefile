@@ -45,7 +45,7 @@ run-http:
 # Lint code
 .PHONY: lint
 lint:
-	@COMPOSE_BAKE=true docker compose run --rm guard-core-mcp sh -c "echo 'Formatting w/ Ruff...' ; echo '' ; ruff format . ; echo '' ; echo '' ; echo 'Linting w/ Ruff...' ; echo '' ; ruff check . ; echo '' ; echo '' ; echo 'Type checking w/ Mypy...' ; echo '' ; mypy . ; echo '' ; echo '' ; echo 'Finding dead code w/ Vulture...' ; echo '' ; vulture vulture_whitelist.py"
+	@COMPOSE_BAKE=true docker compose run --rm guard-core-mcp sh -c "echo 'Formatting w/ Ruff...' ; echo '' ; ruff format . ; echo '' ; echo '' ; echo 'Linting w/ Ruff...' ; echo '' ; ruff check . ; echo '' ; echo '' ; echo 'Type checking w/ Mypy...' ; echo '' ; mypy . ; echo '' ; echo '' ; echo 'Finding dead code w/ Vulture...' ; echo '' ; vulture"
 	@docker compose down --rmi all --remove-orphans -v
 	@docker system prune -f
 
@@ -62,7 +62,7 @@ fix:
 vulture:
 	@echo "Finding dead code with Vulture..."
 	@echo ''
-	@uv run vulture vulture_whitelist.py
+	@uv run vulture
 	@find . | grep -E "(__pycache__|\.pyc|\.pyo|\.pytest_cache|\.ruff_cache|\.mypy_cache)" | xargs rm -rf
 
 # Security scan with Bandit
