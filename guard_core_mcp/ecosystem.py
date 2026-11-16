@@ -1608,7 +1608,10 @@ def _unknown_framework_error(entry: LanguageEntry, framework: str) -> JsonObject
     return {
         "error": (
             f"unknown framework {framework!r} for {entry.label}; adapters: "
-            f"{', '.join(adapter.framework for adapter in entry.adapters)}"
+            f"{', '.join(adapter.framework for adapter in entry.adapters)} "
+            "(the package names "
+            f"{', '.join(adapter.package for adapter in entry.adapters)} "
+            "are accepted too)"
         )
     }
 

@@ -480,3 +480,13 @@ def test_unknown_language_error_names_the_java_and_kotlin_aliases() -> None:
     )
     assert get(adapter_setup("scala", "x"), "error") == expected
     assert get(wire_agent("scala"), "error") == expected
+
+
+def test_unknown_framework_error_names_the_package_names_it_accepts() -> None:
+    expected = (
+        "unknown framework 'nope' for JVM; adapters: ktor, spring-boot "
+        "(the package names ktor-guard, spring-boot-guard are accepted too)"
+    )
+    assert get(adapter_setup("jvm", "nope"), "error") == expected
+    assert get(wire_agent("java", "nope"), "error") == expected
+    assert get(adapter_setup("jvm", "spring-boot-guard"), "adapter") is not None
