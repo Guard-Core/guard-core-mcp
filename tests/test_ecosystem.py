@@ -464,3 +464,10 @@ def test_java_and_kotlin_resolve_to_the_jvm_entry_in_every_language_tool() -> No
     for alias in ("java", " Kotlin "):
         assert get(adapter_setup(alias, "ktor"), "language") == "jvm"
         assert get(wire_agent(alias), "language") == "jvm"
+
+
+def test_java_and_jvm_return_the_same_entry_in_every_language_tool() -> None:
+    assert adapter_setup("java", "spring-boot") == adapter_setup("jvm", "spring-boot")
+    assert adapter_setup("kotlin", "ktor-guard") == adapter_setup("jvm", "ktor")
+    assert wire_agent("java", "ktor") == wire_agent("jvm", "ktor")
+    assert wire_agent("java") == wire_agent("jvm")
