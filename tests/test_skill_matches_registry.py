@@ -1,175 +1,180 @@
-"""The shipped SKILL.md files state the registry's versions, so they cannot drift again.
+"""Every version and release status a shipped SKILL.md states is in its generated block.
 
-Every occurrence of a registry package name (any case) is followed to the nearest
-version-like token before the next package name or the end of its paragraph, after
-any separator, and that token must equal the registry's version.
+The block between the registry markers is rendered from ecosystem.py by
+scripts/sync_skill_registry.py and must equal that rendering exactly. Outside the
+block, no version-like token and no release-status word may appear unless the exact
+phrase is allowlisted here with a reason.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
 from pathlib import Path
 
 import pytest
 
-from guard_core_mcp import __version__
 from guard_core_mcp.ecosystem import REGISTRY
 
 ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_PATH = ROOT / "scripts" / "sync_skill_registry.py"
+_SPEC = importlib.util.spec_from_file_location("sync_skill_registry", SCRIPT_PATH)
+assert _SPEC is not None and _SPEC.loader is not None
+script = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(script)
+
 MCP_SKILL_PATH = ROOT / "guard_core_mcp/.agents/skills/guard-core-mcp/SKILL.md"
 PLUGIN_SKILL_PATH = ROOT / "plugin/skills/guard-core/SKILL.md"
+SKILL_PATHS = [MCP_SKILL_PATH, PLUGIN_SKILL_PATH]
 SKILL = MCP_SKILL_PATH.read_text(encoding="utf-8")
 
-# (package, token, reason): a number after a package name that is not its version.
-ALLOWED_NON_VERSIONS: set[tuple[str, str, str]] = set()
+# Exact phrase -> reason; any other version or status token outside the block fails.
+ALLOWED_PHRASES = {
+    "`release_status: untagged`": "the registry field value the tools return",
+    "untagged packages move fast": "names the registry's status class, no package",
+    "`v1=` HMAC": "the signature prefix of the ingestion contract, not a version",
+    "deprecated fields": "config fields the validator reports, not a package status",
+    "latest published releases": "describes the hosted server, not a package",
+}
 
-STATUS_WORD = re.compile(r"\b(published|tagged|untagged)\b", re.IGNORECASE)
-VERSION_TOKEN = re.compile(r"(?<![\w.])v?\d+(?:\.\d+){1,2}(?![\w])")
-
-
-def _all_packages() -> dict[str, tuple[str, str]]:
-    found: dict[str, tuple[str, str]] = {}
-    for entry in REGISTRY.languages.values():
-        found[entry.engine.package.lower()] = (
-            entry.engine.version,
-            entry.engine.release_status,
-        )
-        found[entry.agent.package.lower()] = (
-            entry.agent.version,
-            entry.agent.release_status,
-        )
-        for adapter in entry.adapters:
-            found[adapter.package.lower()] = (adapter.version, adapter.release_status)
-    return found
-
-
-EXPECTED = _all_packages()
-NAME = re.compile(
-    r"(?<![\w@-])("
-    + "|".join(map(re.escape, sorted(EXPECTED, key=len, reverse=True)))
-    + r")(?!-?[A-Za-z_])(?!/)",
+BLOCK = re.compile(r"<!-- registry:begin -->.*?<!-- registry:end -->", re.DOTALL)
+STATUS_WORDS = re.compile(
+    r"\b(published|tagged|untagged|released|unreleased|stable|beta|alpha|"
+    r"deprecated|yanked|preview)\b",
     re.IGNORECASE,
 )
-
-
-def _stale_claims(text: str) -> list[str]:
-    stale: list[str] = []
-    for paragraph in re.split(r"\n\s*\n", text):
-        matches = list(NAME.finditer(paragraph))
-        for index, match in enumerate(matches):
-            end = matches[index + 1].start() if index + 1 < len(matches) else None
-            window = paragraph[match.end() : end]
-            package = match.group(1).lower()
-            version, status = EXPECTED[package]
-            token = VERSION_TOKEN.search(window)
-            if token is not None:
-                claimed = token.group(0)
-                allowed = any(
-                    (package, claimed) == (name, number)
-                    for name, number, _reason in ALLOWED_NON_VERSIONS
-                )
-                if claimed.removeprefix("v") != version and not allowed:
-                    stale.append(f"{package} {claimed} != registry {version}")
-            word = STATUS_WORD.search(window)
-            if word is not None and word.group(1).lower() != status:
-                stale.append(f"{package} {word.group(1)} != registry {status}")
-    return stale
-
-
-def test_every_allowed_non_version_number_has_a_reason() -> None:
-    assert all(reason.strip() for _, _, reason in ALLOWED_NON_VERSIONS)
-
-
-@pytest.mark.parametrize(
-    "path", [MCP_SKILL_PATH, PLUGIN_SKILL_PATH], ids=lambda p: p.name
+PACKAGES = sorted(
+    {
+        package
+        for entry in REGISTRY.languages.values()
+        for package in (
+            entry.engine.package,
+            entry.agent.package,
+            *(adapter.package for adapter in entry.adapters),
+            "guard-core-mcp",
+        )
+    },
+    key=len,
+    reverse=True,
 )
-def test_every_skill_claim_about_a_package_equals_the_registry(path: Path) -> None:
-    assert path.is_file()
-    assert _stale_claims(path.read_text(encoding="utf-8")) == []
-
-
-def test_the_mcp_skill_still_names_every_engine_with_its_version() -> None:
-    for entry in REGISTRY.languages.values():
-        assert f"`{entry.engine.package}` {entry.engine.version}" in SKILL
-
-
-STALE_FORMS = [
-    "`guard-core-go` 0.1.0 tagged, then `guard-core-go` 4.4.1 tagged",
-    "guard-core-rs 0.0.1 untagged",
-    "| guard-core-go | 0.1.0 | tagged |",
-    "| `guard-core-go` | `0.1.0` | tagged |",
-    "[guard-core-go](https://example.org) 0.1.0",
-    "Guard-Core-Go 0.1.0",
-    "guard-core-go  0.1.0",
-    "guard-core-go: 0.1.0",
-    "guard-core-go@0.1.0",
-    "guard-core-go==0.1.0",
-    "guard-core-go (0.1.0)",
-    "guard-core-go\n0.1.0",
-    "guard-core-go-0.1.0",
-    "guard-core-go 0.1",
-    "guard-core-go v0.1.0",
+NAME = "(?:" + "|".join(map(re.escape, PACKAGES)) + ")"
+GAP = r"[^A-Za-z0-9\n]{0,8}"
+VERSION_LIKE = [
+    re.compile(r"\bv?\d+\.\d+(?:\.\d+)*"),
+    re.compile(rf"{NAME}(?:-|{GAP})v?\d+", re.IGNORECASE),
+    re.compile(rf"\bv?\d+{GAP}{NAME}", re.IGNORECASE),
+    re.compile(r"\bversions?\s+v?\d+", re.IGNORECASE),
+    re.compile(r"\bv\d+\b"),
 ]
 
 
-@pytest.mark.parametrize("form", STALE_FORMS)
-def test_the_claim_check_sees_every_stale_form(form: str) -> None:
-    assert _stale_claims(form) != []
+def outside_block(text: str) -> str:
+    return BLOCK.sub("", text)
 
 
-def test_the_claim_check_names_the_stale_value() -> None:
-    assert _stale_claims("guard-core-go: 0.1.0") == [
-        "guard-core-go 0.1.0 != registry 4.4.1"
-    ]
+def stray_tokens(text: str, allowed: dict[str, str] | None = None) -> list[str]:
+    allowed = ALLOWED_PHRASES if allowed is None else allowed
+    rest = outside_block(text)
+    for phrase in allowed:
+        rest = rest.replace(phrase, " ")
+    found = [m.group(0) for pattern in VERSION_LIKE for m in pattern.finditer(rest)]
+    return found + [m.group(0) for m in STATUS_WORDS.finditer(rest)]
 
 
-def test_the_claim_check_accepts_the_registry_value_in_every_shape() -> None:
-    assert (
-        _stale_claims("| guard-core-go | 4.4.1 | tagged |\nGuard-Core-Go  v4.4.1") == []
-    )
+def block_of(text: str) -> str:
+    match = BLOCK.search(text)
+    assert match is not None, "the registry markers are missing"
+    return match.group(0)
 
 
-def test_skill_states_the_current_package_version() -> None:
-    assert f"Current as of guard-core-mcp {__version__}." in SKILL
+@pytest.mark.parametrize("path", SKILL_PATHS, ids=lambda p: p.parent.name)
+def test_the_block_equals_the_rendering_of_the_registry(path: Path) -> None:
+    assert block_of(path.read_text(encoding="utf-8")) == script.render_block()
 
 
-def test_skill_states_the_conformance_spec_of_every_engine() -> None:
-    for language, info in REGISTRY.conformance.engines.items():
-        joiner = " " if language == "python" else "-"
-        spec = f"spec{joiner}{info.spec_version}"
-        assert spec in SKILL, f"{language}: SKILL.md lacks {spec}"
+@pytest.mark.parametrize("path", SKILL_PATHS, ids=lambda p: p.parent.name)
+def test_no_version_or_status_token_outside_the_block(path: Path) -> None:
+    assert stray_tokens(path.read_text(encoding="utf-8")) == []
 
 
-def test_skill_counts_the_adapters_and_agents_of_the_registry() -> None:
+def test_every_allowed_phrase_has_a_reason_and_is_used() -> None:
+    texts = [path.read_text(encoding="utf-8") for path in SKILL_PATHS]
+    for phrase, reason in ALLOWED_PHRASES.items():
+        assert reason.strip()
+        assert any(phrase in outside_block(text) for text in texts), phrase
+
+
+def test_the_script_check_passes_on_the_shipped_files() -> None:
+    for path in SKILL_PATHS:
+        text = path.read_text(encoding="utf-8")
+        assert script.replace_block(text, script.render_block()) == text
+
+
+def test_the_script_check_fails_on_a_stale_block() -> None:
+    text = SKILL.replace("`guard-core-go` 4.4.1", "`guard-core-go` 0.1.0")
+    assert script.replace_block(text, script.render_block()) != text
+
+
+ESCAPES = {
+    "version before the name": "0.1.0 of guard-core-go",
+    "footnote": "A note.[^1]\n\n[^1]: guard-core-go was 0.1.0 once",
+    "second version after the correct one": "guard-core-go 4.4.1 and 0.1.0",
+    "no dot": "guard-core-go version 1",
+    "no dot next to the name": "guard-core-go 1",
+    "other status word": "guard-core-go is stable",
+    "emphasis inside the name": "guard-core-**go** 0.1.0",
+    "table cell": "| guard-core-go | 0.1.0 | tagged |",
+    "hyphen joined": "guard-core-go-0.1",
+    "v prefix": "guard-core-go v0",
+}
+
+
+@pytest.mark.parametrize("name", sorted(ESCAPES))
+def test_every_escape_is_caught_with_the_token_named(name: str) -> None:
+    text = SKILL + "\n\n" + ESCAPES[name]
+    stray = stray_tokens(text)
+    assert stray != [], name
+    assert all(token.strip() for token in stray)
+
+
+def test_the_token_is_named() -> None:
+    assert "0.1.0" in stray_tokens("guard-core-go 4.4.1 and 0.1.0")
+    assert "stable" in stray_tokens("guard-core-go is stable")
+
+
+LEGITIMATE = {
+    "guard-core-go needs Go 1.26": {"Go 1.26": "the Go toolchain from go.mod"},
+    "fastapi-guard supports Python 3.10+": {
+        "Python 3.10+": "the supported interpreter, from pyproject.toml"
+    },
+}
+
+
+@pytest.mark.parametrize("sentence", sorted(LEGITIMATE))
+def test_a_legitimate_sentence_is_red_until_allowlisted_with_a_reason(
+    sentence: str,
+) -> None:
+    assert stray_tokens(sentence) != []
+    allowed = LEGITIMATE[sentence]
+    assert all(reason.strip() for reason in allowed.values())
+    assert stray_tokens(sentence, allowed) == []
+
+
+def test_the_skill_names_the_jvm_knowledge_pages_in_the_knowledge_sentence() -> None:
+    match = re.search(r"The `_knowledge/` corpus[^\n]*?edit those directly\.", SKILL)
+    assert match is not None
+    for page in (
+        "guard-core-jvm",
+        "guard-agent-jvm",
+        "ktor-guard",
+        "spring-boot-guard",
+    ):
+        assert re.search(rf"(?<![\w-]){re.escape(page)}(?![\w-])", match.group(0))
+
+
+def test_the_skill_counts_the_adapters_and_languages_of_the_registry() -> None:
     adapters = sum(len(entry.adapters) for entry in REGISTRY.languages.values())
+    words = {6: "six", 22: "twenty-two"}
 
-    assert f"{_WORDS[adapters]} adapters" in SKILL
-    assert f"the {_WORDS[len(REGISTRY.languages)]} agents" in SKILL
-
-
-KNOWLEDGE_SENTENCE = re.compile(r"The `_knowledge/` corpus[^\n]*?edit those directly\.")
-JVM_PAGES = ("guard-core-jvm", "guard-agent-jvm", "ktor-guard", "spring-boot-guard")
-_WORDS = {6: "six", 22: "twenty-two"}
-
-
-def _missing_jvm_pages(text: str) -> list[str]:
-    match = KNOWLEDGE_SENTENCE.search(text)
-    assert match is not None, "SKILL.md lost its _knowledge/ sentence"
-    return [
-        page
-        for page in JVM_PAGES
-        if not re.search(rf"(?<![\w-]){re.escape(page)}(?![\w-])", match.group(0))
-    ]
-
-
-def test_skill_names_the_jvm_knowledge_pages_in_the_knowledge_sentence() -> None:
-    assert _missing_jvm_pages(SKILL) == []
-
-
-def test_the_page_check_sees_a_renamed_page_inside_the_sentence() -> None:
-    sentence = KNOWLEDGE_SENTENCE.search(SKILL)
-    assert sentence is not None
-    renamed = SKILL.replace(
-        sentence.group(0), sentence.group(0).replace("ktor-guard", "kt-guard")
-    )
-    assert _missing_jvm_pages(renamed) == ["ktor-guard"]
+    assert f"{words[adapters]} adapters" in SKILL
+    assert f"the {words[len(REGISTRY.languages)]} agents" in SKILL
