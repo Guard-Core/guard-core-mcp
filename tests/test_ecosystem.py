@@ -471,3 +471,12 @@ def test_java_and_jvm_return_the_same_entry_in_every_language_tool() -> None:
     assert adapter_setup("kotlin", "ktor-guard") == adapter_setup("jvm", "ktor")
     assert wire_agent("java", "ktor") == wire_agent("jvm", "ktor")
     assert wire_agent("java") == wire_agent("jvm")
+
+
+def test_unknown_language_error_names_the_java_and_kotlin_aliases() -> None:
+    expected = (
+        "unknown language 'scala'; expected one of python, go, typescript, php, "
+        "rust, jvm (aliases: java = jvm, kotlin = jvm)"
+    )
+    assert get(adapter_setup("scala", "x"), "error") == expected
+    assert get(wire_agent("scala"), "error") == expected

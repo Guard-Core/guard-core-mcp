@@ -34,4 +34,4 @@ Mirror-lockstep: guard-core-jvm carries the same version number as the guard-cor
 
 - The engine module must stay dependency-free; anything needing coroutines, Redis or framework types belongs in the facade or an adapter.
 - Never hand-edit the vendored corpus under `conformance/guard-core-spec-4.1.0/cases/`.
-- Build with `./gradlew build --no-daemon` (compile, tests, detekt, ktfmt check); JDK 17 and Gradle 9.8.1 (wrapper-pinned).
+- Build with `./gradlew build --no-daemon` (compile, tests, detekt, ktfmt check); JDK 17 (`jvmToolchain(17)` in the module build files) and Gradle 9.8.2 (`gradle/wrapper/gradle-wrapper.properties`: `gradle-9.8.2-bin.zip`).
