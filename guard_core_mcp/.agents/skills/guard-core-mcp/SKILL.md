@@ -5,7 +5,7 @@ description: guard-core-mcp, the MCP server for the Guard ecosystem. Use when va
 
 # Guard Core MCP
 
-MCP server for the Guard ecosystem: config validation, config-field lookup, docs search, live threat detection, and ecosystem-wide setup guidance, answered from the libraries actually installed in the interpreter running it (not from model memory). Import package is `guard_core_mcp`; console script is `guard-core-mcp`. Current as of guard-core-mcp 1.1.0.
+MCP server for the Guard ecosystem: config validation, config-field lookup, docs search, live threat detection, and ecosystem-wide setup guidance, answered from the libraries actually installed in the interpreter running it (not from model memory). Import package is `guard_core_mcp`; console script is `guard-core-mcp`.
 
 ## Quick Reference
 
@@ -42,7 +42,7 @@ The server speaks MCP over stdio (`guard_core_mcp.server:main`). To verify what 
 | `search_docs` | Naive per-line token-count search over the vendored corpus and the hand-written knowledge corpus (no index) |
 | `get_doc` | Returns a vendored doc or knowledge entry by package + path; traversal-guarded via `resolve()` + `is_relative_to` |
 | `check_payload` | Runs guard-core's real detection engine on a payload through `_SyntheticRequest` (a structural `GuardRequest` implementation) |
-| `ecosystem` | Full registry matrix: 6 languages (python, go, typescript, php, rust, jvm), each with engine, its adapters (4 per language, 2 for jvm), agent; plus spec-4.0.3 conformance facts and the guard-core-app ingestion contract |
+| `ecosystem` | Full registry matrix: 6 languages (python, go, typescript, php, rust, jvm), each with engine, its adapters (4 per language, 2 for jvm), agent; plus per-engine conformance facts (the registry block below lists each engine's spec) and the guard-core-app ingestion contract |
 | `adapter_setup` | `adapter_setup(language, framework)`: install + verified quick-start snippet for one adapter, with its engine's install and conformance status; accepts the framework slug or the package name |
 | `wire_agent` | `wire_agent(language, framework=None)`: agent install, snippet, buffer/flush/overflow/retry semantics, the ingestion contract (headers, `v1=` HMAC over the uncompressed body, 262144-byte limit, 200/429/413/400/404/422 semantics), and a per-adapter integration note |
 
@@ -50,7 +50,22 @@ The server speaks MCP over stdio (`guard_core_mcp.server:main`). To verify what 
 
 `PACKAGE_MODELS` in `config.py` maps package name to `(import module, model class)`: `guard-core` to `guard_core.SecurityConfig`, `fastapi-guard` to `guard.SecurityConfig`, `guard-agent` to `guard_agent.AgentConfig`. Adding a package means adding an allowlist entry and one loader in `_MODULE_LOADERS`, which imports a literal module name.
 
-The rest of the family lives in `ecosystem.py` as typed data: engines (`guard-core-go` tagged v0.1.0, `@guardcore/core` tagged 1.0.0, `guard-core-php` tagged v0.1.0, `guard-core-rs` untagged 0.0.1), twenty-two adapters with snippets copied verbatim from their READMEs, the six agents, and the SaaS contract. Facts are verified against the sibling repos; update by hand when they move. The vendored docs come from sibling clones (`../fastapi-guard`, `../guard-core`, `../guard-agent`, `../guard-core-ts`) via `scripts/sync_docs.py` (`make sync-docs`); regenerate after upstream releases, never hand-edit `guard_core_mcp/_docs/`. The `_knowledge/` corpus is the hand-written counterpart (Go/PHP/Rust engines and agents, and the SaaS ingestion contract), one `index.md` per repo plus a manifest; edit those directly.
+The rest of the family lives in `ecosystem.py` as typed data: engines (`guard-core`, `guard-core-go`, `@guardcore/core`, `guard-core-php`, `guard-core-rs`, `guard-core-jvm`; versions and release status are in the registry block below), twenty-two adapters with snippets copied verbatim from their READMEs, the six agents, and the SaaS contract. Facts are verified against the sibling repos; update by hand when they move. The vendored docs come from sibling clones (`../fastapi-guard`, `../guard-core`, `../guard-agent`, `../guard-core-ts`) via `scripts/sync_docs.py` (`make sync-docs`); regenerate after upstream releases, never hand-edit `guard_core_mcp/_docs/`. The `_knowledge/` corpus is the hand-written counterpart (the Go, PHP, Rust and JVM engines and agents, the JVM adapters ktor-guard and spring-boot-guard, and the SaaS ingestion contract: pages guard-core-jvm, guard-agent-jvm, ktor-guard and spring-boot-guard cover the JVM family), one `index.md` per repo plus a manifest; edit those directly.
+
+## Registry
+
+<!-- registry:begin -->
+Generated from `guard_core_mcp/ecosystem.py` by `scripts/sync_skill_registry.py`; do not edit by hand.
+
+* guard-core-mcp 2.0.0
+* conformance: python spec 5.0.0; go spec 4.1.0; typescript spec 4.1.0; php spec 4.1.0; rust spec 4.1.0; jvm spec 4.1.0
+* python: engine `guard-core` 5.0.0 (published); agent `guard-agent` 4.0.0 (published); adapters `fastapi-guard` 9.0.0 (published), `flaskapi-guard` 5.0.0 (published), `djapi-guard` 6.0.0 (published), `tornadoapi-guard` 3.0.0 (published)
+* go: engine `guard-core-go` 4.4.1 (tagged); agent `guard-agent-go` 3.2.4 (tagged); adapters `nethttp-guard` 1.5.0 (tagged), `gin-guard` 1.5.0 (tagged), `echo-guard` 2.0.0 (tagged), `fiber-guard` 1.5.0 (tagged)
+* typescript: engine `@guardcore/core` 4.4.0 (published); agent `guardagent` 3.2.4 (published); adapters `@guardcore/express` 4.4.0 (published), `@guardcore/fastify` 4.4.0 (published), `@guardcore/hono` 4.4.0 (published), `@guardcore/nestjs` 4.4.0 (published)
+* php: engine `guard-core-php` 4.4.0 (tagged); agent `guard-agent-php` 3.2.4 (tagged); adapters `psr15-guard` 1.6.1 (tagged), `laravel-guard` 1.6.0 (tagged), `symfony-guard` 1.6.0 (tagged), `slim-guard` 1.6.0 (tagged)
+* rust: engine `guard-core-rs` 4.4.0 (published); agent `guard-agent-rs` 3.2.4 (published); adapters `tower-guard-rs` 2.0.0 (published), `axum-guard-rs` 2.0.0 (published), `actix-guard-rs` 2.0.0 (published), `rocket-guard-rs` 2.0.0 (published)
+* jvm: engine `guard-core-jvm` 4.4.0 (published); agent `guard-agent-jvm` 3.2.4 (published); adapters `ktor-guard` 1.1.1 (published), `spring-boot-guard` 1.3.0 (published)
+<!-- registry:end -->
 
 ## Footguns
 
@@ -64,4 +79,4 @@ The rest of the family lives in `ecosystem.py` as typed data: engines (`guard-co
 
 ## Related Projects
 
-Engines: [guard-core](https://github.com/Guard-Core/guard-core) (Python reference), [guard-core-go](https://github.com/rennf93/guard-core-go), [guard-core-ts](https://github.com/rennf93/guard-core-ts), [guard-core-php](https://github.com/rennf93/guard-core-php), [guard-core-rs](https://github.com/rennf93/guard-core-rs). Adapters live in their own repos (`nethttp-guard`, `gin-guard`, `echo-guard`, `fiber-guard`, `psr15-guard`, `laravel-guard`, `symfony-guard`, `slim-guard`, `tower-guard-rs`, `axum-guard-rs`, `actix-guard-rs`, `rocket-guard-rs`); the registry links each one. Agents: [guard-agent](https://github.com/Guard-Core/guard-agent) (covered by `PACKAGE_MODELS`), [guard-agent-go](https://github.com/rennf93/guard-agent-go), [guard-agent-ts](https://github.com/rennf93/guard-agent-ts), [guard-agent-php](https://github.com/rennf93/guard-agent-php), [guard-agent-rs](https://github.com/rennf93/guard-agent-rs). Platform: [guard-core-app](https://github.com/Guard-Core/guard-core-app) (SaaS API, dashboard, playground, telemetry ingestion). Python adapters: [fastapi-guard](https://github.com/Guard-Core/fastapi-guard), [flaskapi-guard](https://github.com/Guard-Core/flaskapi-guard), [djapi-guard](https://github.com/Guard-Core/djapi-guard), [tornadoapi-guard](https://github.com/Guard-Core/tornadoapi-guard).
+Engines: [guard-core](https://github.com/Guard-Core/guard-core) (Python reference), [guard-core-go](https://github.com/Guard-Core/guard-core-go), [guard-core-ts](https://github.com/Guard-Core/guard-core-ts), [guard-core-php](https://github.com/Guard-Core/guard-core-php), [guard-core-rs](https://github.com/Guard-Core/guard-core-rs), [guard-core-jvm](https://github.com/Guard-Core/guard-core-jvm). Adapters live in their own repos (`nethttp-guard`, `gin-guard`, `echo-guard`, `fiber-guard`, `psr15-guard`, `laravel-guard`, `symfony-guard`, `slim-guard`, `tower-guard-rs`, `axum-guard-rs`, `actix-guard-rs`, `rocket-guard-rs`, `ktor-guard`, `spring-boot-guard`); the registry links each one. Agents: [guard-agent](https://github.com/Guard-Core/guard-agent) (covered by `PACKAGE_MODELS`), [guard-agent-go](https://github.com/Guard-Core/guard-agent-go), [guard-agent-ts](https://github.com/Guard-Core/guard-agent-ts), [guard-agent-php](https://github.com/Guard-Core/guard-agent-php), [guard-agent-rs](https://github.com/Guard-Core/guard-agent-rs), [guard-agent-jvm](https://github.com/Guard-Core/guard-agent-jvm). Platform: [guard-core-app](https://github.com/Guard-Core/guard-core-app) (SaaS API, dashboard, playground, telemetry ingestion). Python adapters: [fastapi-guard](https://github.com/Guard-Core/fastapi-guard), [flaskapi-guard](https://github.com/Guard-Core/flaskapi-guard), [djapi-guard](https://github.com/Guard-Core/djapi-guard), [tornadoapi-guard](https://github.com/Guard-Core/tornadoapi-guard).

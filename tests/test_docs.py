@@ -1,8 +1,10 @@
 from pathlib import Path
 
+import pytest
 from json_access import arr, get, text
 
 from guard_core_mcp.docs import get_doc, knowledge_manifest, search_docs
+from guard_core_mcp.ecosystem import REGISTRY
 
 KNOWLEDGE_ROOT = (
     Path(__file__).resolve().parent.parent / "guard_core_mcp" / "_knowledge"
@@ -102,6 +104,10 @@ def test_knowledge_manifest_covers_every_handwritten_repo() -> None:
         "guard-agent-php",
         "guard-agent-rs",
         "guard-agent-ts",
+        "guard-core-jvm",
+        "guard-agent-jvm",
+        "ktor-guard",
+        "spring-boot-guard",
     }
 
     manifest = knowledge_manifest()
@@ -111,3 +117,26 @@ def test_knowledge_manifest_covers_every_handwritten_repo() -> None:
         assert entry["site_url"].startswith("https://github.com/")
         assert entry["version"]
         assert (KNOWLEDGE_ROOT / name / "index.md").is_file()
+
+
+JVM_PAGES = {
+    "guard-core-jvm": "com.guard-core:guard-core:",
+    "guard-agent-jvm": "com.guard-core:guard-agent-jvm:",
+    "ktor-guard": "com.guard-core:ktor-guard:",
+    "spring-boot-guard": "com.guard-core:spring-boot-guard:",
+}
+
+
+@pytest.mark.parametrize("page", sorted(JVM_PAGES))
+def test_each_jvm_page_installs_the_registry_version(page: str) -> None:
+    jvm = REGISTRY.languages["jvm"]
+    versions = {
+        jvm.engine.package: jvm.engine.version,
+        jvm.agent.package: jvm.agent.version,
+        **{adapter.package: adapter.version for adapter in jvm.adapters},
+    }
+    version = versions[page]
+    content = text(get(get_doc(page, "index.md"), "content"))
+
+    assert f'implementation("{JVM_PAGES[page]}{version}")' in content
+    assert knowledge_manifest()[page]["version"] == version

@@ -49,13 +49,17 @@ versions()
   },
   "knowledge_bundled_for": {
     "guard-agent-go": "3.2.4",
+    "guard-agent-jvm": "3.2.4",
     "guard-agent-php": "3.2.4",
     "guard-agent-rs": "3.2.4",
     "guard-agent-ts": "3.2.4",
     "guard-core-app": "2026.10.21",
     "guard-core-go": "4.4.1",
+    "guard-core-jvm": "4.4.0",
     "guard-core-php": "4.4.0",
-    "guard-core-rs": "4.4.0"
+    "guard-core-rs": "4.4.0",
+    "ktor-guard": "1.1.1",
+    "spring-boot-guard": "1.3.0"
   }
 }
 ```

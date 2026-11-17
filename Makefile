@@ -242,6 +242,7 @@ serve-docs:
 .PHONY: lint-docs
 lint-docs:
 	@uv run --group docs pymarkdownlnt scan -r -e .venv -e .git -e .github -e guard_core_mcp -e tests -e .claude -e CLAUDE.md -e .cursor -e .kiro -e plugin .
+	@uv run python scripts/sync_skill_registry.py --check
 	@find . | grep -E "(__pycache__|\.pyc|\.pyo|\.pytest_cache|\.ruff_cache|\.mypy_cache)" | xargs rm -rf
 
 # Fix documentation

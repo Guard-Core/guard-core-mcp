@@ -464,3 +464,29 @@ def test_java_and_kotlin_resolve_to_the_jvm_entry_in_every_language_tool() -> No
     for alias in ("java", " Kotlin "):
         assert get(adapter_setup(alias, "ktor"), "language") == "jvm"
         assert get(wire_agent(alias), "language") == "jvm"
+
+
+def test_java_and_jvm_return_the_same_entry_in_every_language_tool() -> None:
+    assert adapter_setup("java", "spring-boot") == adapter_setup("jvm", "spring-boot")
+    assert adapter_setup("kotlin", "ktor-guard") == adapter_setup("jvm", "ktor")
+    assert wire_agent("java", "ktor") == wire_agent("jvm", "ktor")
+    assert wire_agent("java") == wire_agent("jvm")
+
+
+def test_unknown_language_error_names_the_java_and_kotlin_aliases() -> None:
+    expected = (
+        "unknown language 'scala'; expected one of python, go, typescript, php, "
+        "rust, jvm (aliases: java = jvm, kotlin = jvm)"
+    )
+    assert get(adapter_setup("scala", "x"), "error") == expected
+    assert get(wire_agent("scala"), "error") == expected
+
+
+def test_unknown_framework_error_names_the_package_names_it_accepts() -> None:
+    expected = (
+        "unknown framework 'nope' for JVM; adapters: ktor, spring-boot "
+        "(the package names ktor-guard, spring-boot-guard are accepted too)"
+    )
+    assert get(adapter_setup("jvm", "nope"), "error") == expected
+    assert get(wire_agent("java", "nope"), "error") == expected
+    assert get(adapter_setup("jvm", "spring-boot-guard"), "adapter") is not None

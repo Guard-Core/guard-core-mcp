@@ -1576,6 +1576,9 @@ def ecosystem() -> JsonObject:
 
 
 _LANGUAGE_ALIASES = {"java": "jvm", "kotlin": "jvm"}
+_ALIAS_NOTE = ", ".join(
+    f"{alias} = {family}" for alias, family in _LANGUAGE_ALIASES.items()
+)
 
 
 def _find_language(language: str) -> LanguageEntry | None:
@@ -1595,7 +1598,8 @@ def _unknown_language_error(language: str) -> JsonObject:
     return {
         "error": (
             f"unknown language {language!r}; expected one of "
-            f"{', '.join(REGISTRY.languages)}"
+            f"{', '.join(REGISTRY.languages)} "
+            f"(aliases: {_ALIAS_NOTE})"
         )
     }
 
@@ -1604,7 +1608,10 @@ def _unknown_framework_error(entry: LanguageEntry, framework: str) -> JsonObject
     return {
         "error": (
             f"unknown framework {framework!r} for {entry.label}; adapters: "
-            f"{', '.join(adapter.framework for adapter in entry.adapters)}"
+            f"{', '.join(adapter.framework for adapter in entry.adapters)} "
+            "(the package names "
+            f"{', '.join(adapter.package for adapter in entry.adapters)} "
+            "are accepted too)"
         )
     }
 
