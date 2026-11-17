@@ -8,7 +8,7 @@ import pytest
 
 _LOOPBACK_NAMES = frozenset({"localhost", "localhost.localdomain"})
 _STACK_FRAMES = 12
-_DEFAULT_REDIS_URL = "redis://localhost:6379"
+_DEFAULT_REDIS_URL = "redis://localhost:6538"
 _DEFAULT_REDIS_PORT = 6379
 
 
@@ -69,6 +69,9 @@ def is_allowed(family: int, address: _Address) -> bool:
         return True
     if isinstance(address, tuple) and len(address) >= 2 and isinstance(address[0], str):
         host, port = address[0], address[1]
+        if port == _DEFAULT_REDIS_PORT and _host_is_loopback(host):
+            # The host Redis is nobody's test: the suite's Redis lives on 6538.
+            return False
         return _host_is_loopback(host) or (_normalized(host), port) in (
             _configured_endpoints
         )
