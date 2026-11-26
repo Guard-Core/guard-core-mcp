@@ -1,10 +1,17 @@
 import asyncio
+import contextlib
+import hashlib
 import hmac
 import json
+import logging
 import os
+import re
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from http.client import HTTPConnection, HTTPSConnection
+from urllib.parse import urlsplit
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
@@ -13,7 +20,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.datastructures import Headers
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from guard_core_mcp import __version__
 from guard_core_mcp.json_types import JsonObject
@@ -23,6 +30,13 @@ METADATA_PATH = "/.well-known/oauth-protected-resource"
 SERVER_CARD_PATH = "/.well-known/mcp/server-card.json"
 PUBLIC_PATHS = (METADATA_PATH, SERVER_CARD_PATH)
 UNKNOWN_KID_TTL_SECONDS = 30.0
+REVOCATION_DOMAIN = "guard-core-mcp-revocation"
+REVOCATION_DEFAULT_INTERVAL = 30.0
+REVOCATION_MIN_INTERVAL = 5.0
+REVOCATION_FETCH_TIMEOUT = 10.0
+_HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+logger = logging.getLogger(__name__)
 
 
 def _env(name: str) -> str:
@@ -43,6 +57,9 @@ class HostingConfig:
     jwks_url: str | None
     jwks_inline: str | None
     mcprush_token: str | None = None
+    revocations_url: str | None = None
+    revocations_token: str | None = None
+    revocations_interval: float = REVOCATION_DEFAULT_INTERVAL
 
     @classmethod
     def from_env(cls) -> "HostingConfig":
@@ -65,6 +82,16 @@ class HostingConfig:
             jwks_url=jwks_url,
             jwks_inline=jwks_inline,
             mcprush_token=os.environ.get("MCPRUSH_TOKEN") or None,
+            revocations_url=os.environ.get("GUARD_CORE_MCP_REVOCATIONS_URL") or None,
+            revocations_token=os.environ.get("GUARD_CORE_MCP_REVOCATIONS_TOKEN")
+            or None,
+            revocations_interval=max(
+                REVOCATION_MIN_INTERVAL,
+                float(
+                    os.environ.get("GUARD_CORE_MCP_REVOCATIONS_INTERVAL")
+                    or REVOCATION_DEFAULT_INTERVAL
+                ),
+            ),
         )
 
     def metadata_url(self) -> str:
@@ -92,8 +119,173 @@ def _require_rsa_public_key(key: object) -> RSAPublicKey:
     return key
 
 
+def revocation_hash(kind: str, value: str) -> str:
+    """Lowercase hex SHA-256 of "guard-core-mcp-revocation:<kind>:<value>"."""
+    return hashlib.sha256(f"{REVOCATION_DOMAIN}:{kind}:{value}".encode()).hexdigest()
+
+
+RevocationKey = tuple[str, str | None]
+Fetch = Callable[[str, str], object]
+
+
+def _is_hash(value: object) -> bool:
+    return isinstance(value, str) and _HEX_SHA256.fullmatch(value) is not None
+
+
+def _is_seconds(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def parse_revocations(document: object) -> dict[RevocationKey, int]:
+    """Check the endpoint's schema; raise ValueError so no partial list is kept."""
+    entries = document.get("entries") if isinstance(document, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("revocation list has no entries array")
+    parsed: dict[RevocationKey, int] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("revocation entry is not an object")
+        subject, client = entry.get("subject"), entry.get("client")
+        revoked_at = entry.get("revoked_at")
+        if not (
+            _is_hash(subject)
+            and (client is None or _is_hash(client))
+            and _is_seconds(revoked_at)
+        ):
+            raise ValueError("revocation entry has a wrong shape")
+        key = (str(subject), None if client is None else str(client))
+        parsed[key] = max(parsed.get(key, 0), entry["revoked_at"])
+    return parsed
+
+
+class RevocationList:
+    def __init__(self) -> None:
+        self._entries: dict[RevocationKey, int] = {}
+
+    def replace(self, entries: dict[RevocationKey, int]) -> None:
+        self._entries = entries
+
+    def refuses(self, subject: str, client_id: str, issued_at: float) -> bool:
+        entries = self._entries
+        if not entries:
+            return False
+        subject_hash = revocation_hash("sub", subject)
+        client_hash = revocation_hash("client", client_id)
+        revoked_at = max(
+            entries.get((subject_hash, client_hash), 0),
+            entries.get((subject_hash, None), 0),
+        )
+        return revoked_at > 0 and issued_at <= revoked_at
+
+
+def _http_fetch(url: str, token: str) -> object:
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        raise ValueError("revocation url must be http or https")
+    connection_class = HTTPSConnection if parts.scheme == "https" else HTTPConnection
+    connection = connection_class(parts.netloc, timeout=REVOCATION_FETCH_TIMEOUT)
+    try:
+        target = parts.path + (f"?{parts.query}" if parts.query else "")
+        connection.request(
+            "GET", target or "/", headers={"Authorization": f"Bearer {token}"}
+        )
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"revocation endpoint answered {response.status}")
+        return json.loads(response.read())
+    finally:
+        connection.close()
+
+
+class RevocationPoller:
+    """Polls the SaaS revoked-grants list off the request path (D-386)."""
+
+    def __init__(
+        self,
+        revocations: RevocationList,
+        config: HostingConfig,
+        fetch: Fetch = _http_fetch,
+    ) -> None:
+        self._revocations = revocations
+        self._url = config.revocations_url
+        self._token = config.revocations_token
+        self._interval = config.revocations_interval
+        self._fetch = fetch
+        self._in_outage = False
+        self._task: asyncio.Task[None] | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self._url and self._token)
+
+    async def poll_once(self) -> None:
+        if not (self._url and self._token):
+            return
+        try:
+            document = await asyncio.to_thread(self._fetch, self._url, self._token)
+            entries = parse_revocations(document)
+        except Exception as exception:
+            if not self._in_outage:
+                self._in_outage = True
+                logger.warning(
+                    "revocation poll failed (%s); keeping the last good list",
+                    type(exception).__name__,
+                )
+            return
+        self._revocations.replace(entries)
+        if self._in_outage:
+            self._in_outage = False
+            logger.info("revocation poll recovered")
+
+    async def _run(self) -> None:
+        while True:
+            await self.poll_once()
+            await asyncio.sleep(self._interval)
+
+    def start(self) -> None:
+        if not self.enabled:
+            logger.info("revocation polling is off: URL or token is not set")
+            return
+        logger.info("revocation polling is on")
+        self._task = asyncio.get_running_loop().create_task(self._run())
+
+    async def stop(self) -> None:
+        task, self._task = self._task, None
+        if task is None:
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+class RevocationLifespan:
+    """Starts the poller at lifespan startup and stops it at shutdown."""
+
+    def __init__(self, app: ASGIApp, poller: RevocationPoller) -> None:
+        self.app = app
+        self._poller = poller
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "lifespan":
+            await self.app(scope, receive, send)
+            return
+
+        async def watched_receive() -> Message:
+            message = await receive()
+            if message["type"] == "lifespan.startup":
+                self._poller.start()
+            else:  # the ASGI lifespan protocol has only startup and shutdown
+                await self._poller.stop()
+            return message
+
+        await self.app(scope, watched_receive, send)
+
+
 class TokenVerifier:
-    def __init__(self, config: HostingConfig) -> None:
+    def __init__(
+        self, config: HostingConfig, revocations: RevocationList | None = None
+    ) -> None:
+        self._revocations = revocations or RevocationList()
         self._issuer = config.oauth_issuer
         self._audience = config.oauth_audience
         self._required_scope = config.oauth_scope
@@ -179,10 +371,17 @@ class TokenVerifier:
             algorithms=["RS256"],
             issuer=self._issuer,
             audience=self._audience,
-            options={"require": ["exp", "iss", "aud", "sub", "scope"]},
+            options={
+                "require": ["exp", "iss", "aud", "sub", "scope", "iat", "client_id"]
+            },
         )
         if self._required_scope not in str(claims["scope"]).split():
             raise jwt.InvalidTokenError("token lacks the required scope")
+        client_id = claims["client_id"]
+        if not isinstance(client_id, str):
+            raise jwt.InvalidTokenError("client_id claim is not a string")
+        if self._revocations.refuses(claims["sub"], client_id, claims["iat"]):
+            raise jwt.InvalidTokenError("token grant has ended")
         return claims
 
 
@@ -289,14 +488,18 @@ class ServerCard:
         await self.app(scope, receive, send)
 
 
-def compose_hosted_stack(mcp_app: ASGIApp, config: HostingConfig) -> ASGIApp:
+def compose_hosted_stack(
+    mcp_app: ASGIApp, config: HostingConfig, fetch: Fetch = _http_fetch
+) -> ASGIApp:
+    revocations = RevocationList()
+    poller = RevocationPoller(revocations, config, fetch)
     auth = BearerAuthMiddleware(
         ServerCard(ProtectedResourceMetadata(mcp_app, config)),
-        TokenVerifier(config),
+        TokenVerifier(config, revocations),
         config.metadata_url(),
         mcprush_token=config.mcprush_token,
     )
-    return CORSMiddleware(
+    cors = CORSMiddleware(
         auth,
         allow_origins=["*"],
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
@@ -311,6 +514,7 @@ def compose_hosted_stack(mcp_app: ASGIApp, config: HostingConfig) -> ASGIApp:
         expose_headers=["Mcp-Session-Id"],
         max_age=86400,
     )
+    return RevocationLifespan(cors, poller)
 
 
 def create_hosted_app(config: HostingConfig) -> ASGIApp:

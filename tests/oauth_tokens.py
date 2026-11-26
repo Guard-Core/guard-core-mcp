@@ -42,6 +42,7 @@ def sign_token(
         "iss": TEST_ISSUER,
         "aud": TEST_AUDIENCE,
         "sub": "user_abc123",
+        "client_id": "client_abc",
         "scope": TEST_SCOPE,
         "iat": now,
         "exp": now + 600,

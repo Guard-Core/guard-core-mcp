@@ -52,7 +52,9 @@ def signed_token_and_jwks() -> tuple[str, str]:
         "iss": ISSUER,
         "aud": PUBLIC_URL,
         "sub": "smoke",
+        "client_id": "smoke-client",
         "scope": "mcp",
+        "iat": int(time.time()),
         "exp": int(time.time()) + 300,
     }
     token = jwt.encode(claims, key, algorithm="RS256", headers={"kid": "smoke"})
