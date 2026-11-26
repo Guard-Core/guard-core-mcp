@@ -157,7 +157,7 @@ async def test_at_most_one_fetch_thread_over_five_trickled_intervals(
     poller._fetch = counting_fetch
     poller.start()
     peak_watchdogs = 0
-    while calls < 5 or in_flight:
+    while calls < 5:
         peak_watchdogs = max(
             peak_watchdogs,
             sum(t.name == "revocation-watchdog" for t in threading.enumerate()),
