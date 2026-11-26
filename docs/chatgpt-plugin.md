@@ -39,7 +39,7 @@ It also serves `/.well-known/mcp/server-card.json` without a token. The card's `
 
 ### Revoked grants
 
-When a user disconnects a client or deletes the account, the SaaS lists the ended grant, and the server polls that list every interval. A token issued at or before the grant ended is refused with the usual 401, so a revoked grant's tokens stop within one interval. A failed poll keeps the last good list (one log line at the first failure, one at recovery); with either variable unset, polling is off and tokens are verified as before. A token must carry `iat` and `client_id`.
+When a user disconnects a client or deletes the account, the SaaS lists the ended grant, and the server polls that list every interval. A token issued at or before the grant ended is refused with the usual 401, so a revoked grant's tokens stop within one interval. A poll has a total budget of 10 seconds for connect, headers and body together, and one that runs out of it counts as a failed poll. A failed poll keeps the last good list (one log line at the first failure, one at recovery); with either variable unset, polling is off and tokens are verified as before. A token must carry `iat` and `client_id`.
 
 ## Running it
 
