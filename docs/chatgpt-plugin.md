@@ -32,7 +32,14 @@ It also serves `/.well-known/mcp/server-card.json` without a token. The card's `
 | `GUARD_CORE_MCP_OAUTH_SCOPE` | no | Required scope; defaults to `mcp` |
 | `GUARD_CORE_MCP_HTTP_HOST` | no | Bind host; defaults to `127.0.0.1` |
 | `GUARD_CORE_MCP_HTTP_PORT` | no | Bind port; defaults to `8020` |
+| `GUARD_CORE_MCP_REVOCATIONS_URL` | no | Endpoint that lists ended grants (`http://127.0.0.1:8000/internal/oauth/revoked-grants`); polling runs only when this and the token are both set |
+| `GUARD_CORE_MCP_REVOCATIONS_TOKEN` | no | Bearer token the endpoint accepts |
+| `GUARD_CORE_MCP_REVOCATIONS_INTERVAL` | no | Seconds between polls; defaults to `30`, minimum `5` |
 | `MCPRUSH_TOKEN` | no | Shared secret for the mcprush marketplace proxy: a request carrying a matching `x-mcprush-token` header authenticates without an OAuth bearer; unset keeps pure OAuth behavior |
+
+### Revoked grants
+
+When a user disconnects a client or deletes the account, the SaaS lists the ended grant, and the server polls that list every interval. A token issued at or before the grant ended is refused with the usual 401, so a revoked grant's tokens stop within one interval. A failed poll keeps the last good list (one log line at the first failure, one at recovery); with either variable unset, polling is off and tokens are verified as before. A token must carry `iat` and `client_id`.
 
 ## Running it
 
