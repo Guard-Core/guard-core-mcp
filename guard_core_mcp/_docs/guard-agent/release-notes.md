@@ -6,15 +6,23 @@ ___
 Unreleased
 ----------
 
-- **Fixed** - **Every shipped dependency declares a lower bound with no known advisory (LEDGER 6.510).** The base install declares `cryptography>=50.0.0` (the first release with no advisory), `httpx>=0.27.0` and `pydantic>=2.12.0`, and the `redis` extra `redis>=5.0.1` (none had a lower bound). The suite passes with every direct dependency at its floor on Python 3.10 and 3.11, and the CVE gate scans these floors with no open advisory. An install pinned below `cryptography` 50.0.0 must move up to it. `semgrep` leaves the `dev` extra and `make semgrep` runs it from its own isolated tool environment (`uvx --from 'semgrep>=1.100,<2' semgrep`), so its `mcp` and `opentelemetry-api` pins no longer enter the lock and the five suppressions for them are gone.
+- **Fixed** - **Every shipped dependency declares a lower bound with no known advisory.** The base install declares `cryptography>=50.0.0` (the first release with no advisory), `httpx>=0.27.0` and `pydantic>=2.12.0`, and the `redis` extra `redis>=5.0.1` (none had a lower bound). The suite passes with every direct dependency at its floor on Python 3.10 and 3.11, and the CVE gate scans these floors with no open advisory. An install pinned below `cryptography` 50.0.0 must move up to it. `semgrep` leaves the `dev` extra and `make semgrep` runs it from its own isolated tool environment (`uvx --from 'semgrep>=1.100,<2' semgrep`), so its `mcp` and `opentelemetry-api` pins no longer enter the lock and the five suppressions for them are gone.
+- **Fixed** - **A batch that can never be serialized is dropped instead of retried at every flush (release note, behavior change).** With encryption on, a batch whose encrypted body failed to serialize used to return a transient failure, so it was requeued and failed again at every flush with an error log and an `on_error` call each time. The agent now drops that batch as a permanent rejection (counted in `items_dropped_permanently`, one warning naming the cause and the item count), never requeues it, and still fires `on_error` with the stage `encryption`. A missing encryptor is a configuration error logged once per run, and any other encryption failure once per 300 seconds, with `on_error` firing at the same rate as the log. These batches stay queued (Redis keeps them until the 3600 second TTL, so a corrected key recovers them after a restart).
+- **Fixed** - **One event that cannot be serialized no longer holds its batch or the events behind it (release note, behavior change).** The flush sends the whole buffer as one batch, so a single event with a field that cannot be serialized (an object the encrypted path rejects, or a self-referencing value) used to keep every event in the batch queued and failing again at each flush. When a batch fails to serialize, the agent now checks each event with the serializer its send path uses (a clean batch is serialized once, as before), drops only the event that cannot be serialized (counted in `items_dropped_permanently`, one warning with the cause and the count), and sends the rest. `on_error` fires with the stage `encryption` when encryption is on and `transport_send` otherwise, and a payload that cannot be serialized inside the encryptor now raises `SerializationError` instead of `EncryptionError`.
+- **Fixed** - **A dropped poison item is counted once, and any serializer failure makes an item poison (release note, behavior change).** When the re-send after an isolation failed transiently (a 503), the flush requeued its original list, poison item included, so the next flush dropped it again and counted it twice. The transport now tells the flush which items it dropped, whatever the send's outcome (the public `send_events` and `send_metrics` still return a bool and never change the list they are given), and the flush requeues only the others, deletes the dropped items' Redis keys and counts them in `events_failed` or `metrics_failed` once. An item is now poison when dumping or serializing it raises any exception (a `RecursionError` from a deeply nested value, an exception raised by a pydantic serializer; a `MemoryError` is not a verdict on the item and keeps the batch handling), where only `TypeError` and `ValueError` counted before and the rest kept every event of the batch queued at each flush. The isolation also covers metrics, so one poison metric no longer drops its good neighbours. A failure that no single item explains keeps its previous handling.
+- **Fixed** - **A dropped poison item is never counted twice, across a cancellation, a restart or a 413 split (release note, behavior change).** The flush now owns a list the transport fills at the moment of each drop, so an exception after a drop (a cancelled flush included) no longer requeues the dropped item or counts it again: the flush removes it from the requeue, counts it in `events_failed` or `metrics_failed` once and deletes its Redis key, the delete shielded from a second cancellation. An item the agent finds unserializable before the POST starts has its Redis key deleted before the network send, so a restart after a cancellation recovers only the events still owed. A 413 that splits a batch sends each half through the same path, so an item dropped inside one half (a poison item, a permanent rejection or a single item over the size cap) stays dropped when the other half fails and the batch is requeued. The public `send_events` and `send_metrics` still return a bool and never change the list they are given.
+- **Fixed** - **A flush that sent nothing is no longer counted as a sent request (release note, behavior change).** When every event of a plain flush was poison and there were no metrics, the transport answered success without a POST and still added one to `requests_sent`. It now answers the same success and counts no request, so `requests_sent` counts only requests that went out.
+- **Fixed** - **Each flush counts its own drops, and a delivered batch is counted before a cancellation can land (release note, behavior change).** A flush used to read the transport's shared drop counter, so another flush's drops (a poison event while a metrics flush was in its POST, a server answer for another batch) were counted against it, and a server answer reporting more dropped events than were sent made `events_sent` negative. Each flush now owns the drops made while it sends, split per kind, and `events_sent` and `metrics_sent` never go below zero. A cancellation after the server accepted a batch used to leave its events uncounted with their Redis keys unconfirmed, so a restart replayed them; the count is now made before the first await that can be cancelled and the key delete is shielded.
 
 Behavior changes since v3.2.4
 -----------------------------
 
 ### Changed
 
-- **Dependency lock and supply chain (LEDGER 6.495 to 6.497).** The lock moves `certifi` to 2026.10.18 (the emSign root removal) and resolves `tornado` 6.6 on Python 3.11 and later. Advisories with no lockable fix (`mcp` and `opentelemetry-api`, both reachable only through the dev-only `semgrep`; `tornado` 6.5.10 on Python 3.10, where 6.6 does not install) are suppressed per advisory in `osv-scanner.toml` with a reason and an expiry. A new CVE gate (`cve-scan.yml`, run on every pull request, push, daily and before a release) fails on any open advisory in the lock, in the declared dependency floors and in the published image, and every workflow action and tool install is pinned to a commit or version.
-- **`DynamicRules.emergency_whitelist_only` now defaults to `True`.** A rules payload that does not carry the field now keeps a lockdown on instead of lifting it. Operators who relied on the old default of `False` must send `emergency_whitelist_only: false` explicitly. No upgrade weakens a lockdown (D-33), and the engines and agents of every family share this default.
+- **With encryption on, agent status goes to `/api/v1/status/encrypted` and every batch is encrypted once, before the retry loop (release note, behavior change).** The encrypted status post used to go to the plain `/api/v1/status` URL, so an encryption-mandatory project never received agent status; the encrypted URL map now sends events and metrics to `/api/v1/events/encrypted` and status to `/api/v1/status/encrypted`, and the encrypted body carries the `EncryptedTelemetryRequest` shape (`encrypted_payload`, `batch_id`, `agent_version`, `guard_version`, `guard_core_version`) whose payload decrypts to the same `AgentStatus` dump the plain route accepts (`batch_id` is a log field on the status route, never read there). The encrypted payload is also built once per batch, before the retry loop: re-encrypting per attempt minted a fresh AES-GCM nonce per retry and defeated the server's replay protection, while now every retry resends a byte-identical `encrypted_payload`. The body is kept for the batch's attempts and dropped once the batch is accepted or given up; a confirmed duplicate still answers 200 and is accepted, and a 429 with `Retry-After` resends the identical body after the wait. A batch whose encrypted body cannot be built (encryptor missing, encryption or serialization error) is aborted at once with no futile re-encryption retries, and such local crypto failures no longer count against the circuit breaker.
+- **A 403 and a 401 are permanent rejections (release note, behavior change).** A 403 from the ingestion API (an encrypted-only project refusing a plain batch, a source IP outside the project allowlist) used to raise a bare `Exception('Authentication failed: 403')`, so the agent retried the batch on every flush and kept it queued forever. It is now treated like a 400: the status and the server's reason are logged (bounded, never the batch), the batch is dropped and counted in `events_failed`, `on_error` fires with the `transport_send` stage and a `PermanentClientError` whose `status_code` is 403, and the agent keeps running. A 401 (an invalid key or a payload signature mismatch) is dropped the same way, logged once per 5 minutes, and fires `on_error` with the stage `transport_auth_rejected` and an `AuthenticationRejectedError`; later batches still go out, so a corrected key recovers at once. A 429 still honors `Retry-After`.
+- **Dependency lock and supply chain.** The lock moves `certifi` to 2026.10.18 (the emSign root removal) and resolves `tornado` 6.6 on Python 3.11 and later. Advisories with no lockable fix (`mcp` and `opentelemetry-api`, both reachable only through the dev-only `semgrep`; `tornado` 6.5.10 on Python 3.10, where 6.6 does not install) are suppressed per advisory in `osv-scanner.toml` with a reason and an expiry. A new CVE gate (`cve-scan.yml`, run on every pull request, push, daily and before a release) fails on any open advisory in the lock, in the declared dependency floors and in the published image, and every workflow action and tool install is pinned to a commit or version.
+- **`DynamicRules.emergency_whitelist_only` now defaults to `True`.** A rules payload that does not carry the field now keeps a lockdown on instead of lifting it. Operators who relied on the old default of `False` must send `emergency_whitelist_only: false` explicitly. No upgrade weakens a lockdown, and the engines and agents of every family share this default.
 - **`DynamicRules.ttl` is clamped into 60..86400 seconds and a `null` ttl reads as 300.** The default is unchanged at 300. A value outside the range is moved to the nearest bound instead of being kept as sent, and the ttl is also the offline grace period for the cached rules.
 - **The `block` overflow policy no longer waits indefinitely.** A full buffer under `buffer_overflow_policy="block"` now waits at most `buffer_block_timeout` seconds (new `AgentConfig` field, default 1.0) and then drops the new entry with a sampled warning, so an unreachable agent cannot hang the request path.
 - **Rule fetches and status calls have their own rate budgets.** Rule fetches and status each get 10 calls per 60 seconds, telemetry keeps 100 per 60 seconds. On the rules path a limiter wait no longer consumes a retry attempt, and a permanently rejected rules GET (a 4xx the server will not change) is no longer retried.
@@ -37,10 +45,11 @@ Behavior changes since v3.2.4
 - **A batch the SaaS refuses for quota is dropped after the retry limit, and events the SaaS drops for their timestamp count as lost.** The ingestion API answers a batch of a project over its event quota with HTTP 200, `success: false` and `quota_exceeded: true`. The agent used to requeue it on every flush for good and, once the buffer was full, evict newer events to keep it. It now backs off as for any failed flush and drops the batch once `retry_attempts + 1` flushes in a row were refused for quota, counting the items in `events_failed` / `metrics_failed` and deleting their Redis keys. Events answered with `events_dropped_invalid_timestamp` (older than the SaaS window) were counted as sent; they now count in `events_failed`, not `events_sent`.
 - **`AgentConfig.api_key` refuses an empty key and a key under 10 characters at construction.** Only a handler construction checked it before; the TypeScript, Go, Rust and PHP agents refuse it when their config is resolved. A config built around the model check (`model_construct`) is still refused by the handler.
 - **A stopped `SyncGuardAgentHandler` releases its singleton.** `stop()` clears the sync singleton and the async handler it wrapped, so `SyncGuardAgentHandler(config)` and `guard_agent(config)` after a stop build a working agent where they used to return the stopped one.
-- **`SecurityEvent.route_template` (LEDGER 6.549).** A new optional field, `str | None = None`, carries the route template the engine resolved for the request (for example `/orgs/{org}/old/{year}/`), so the SaaS no longer guesses which path segments are identifiers. It is sent in the event payload next to `endpoint`; an event without one sends `null`. An older SaaS keeps accepting the payload because `SecurityEvent` allows extra fields, and rows from agents that do not send it keep the endpoint-based form.
-- **`RedisHandlerProtocol.keys()` and `SyncRedisHandlerProtocol.keys()` document that an implementation iterates with SCAN and never sends KEYS (LEDGER 6.400).** The agent sends no Redis command itself; it calls the handler's `keys()`, which guard-core implements with `scan_iter`. Docstring only, no signature change.
-- **A call on a stopped `SyncGuardAgentHandler` closes its coroutine before raising (LEDGER 6.571).** `send_event`, `send_metric` and the other sync methods built the coroutine, then failed to schedule it on the closed loop and left it un-awaited (a `RuntimeWarning` at garbage collection, an error under `-W error`). They still raise `RuntimeError`.
+- **`SecurityEvent.route_template`.** A new optional field, `str | None = None`, carries the route template the engine resolved for the request (for example `/orgs/{org}/old/{year}/`), so the SaaS no longer guesses which path segments are identifiers. It is sent in the event payload next to `endpoint`; an event without one sends `null`. An older SaaS keeps accepting the payload because `SecurityEvent` allows extra fields, and rows from agents that do not send it keep the endpoint-based form.
+- **`RedisHandlerProtocol.keys()` and `SyncRedisHandlerProtocol.keys()` document that an implementation iterates with SCAN and never sends KEYS.** The agent sends no Redis command itself; it calls the handler's `keys()`, which guard-core implements with `scan_iter`. Docstring only, no signature change.
+- **A call on a stopped `SyncGuardAgentHandler` closes its coroutine before raising.** `send_event`, `send_metric` and the other sync methods built the coroutine, then failed to schedule it on the closed loop and left it un-awaited (a `RuntimeWarning` at garbage collection, an error under `-W error`). They still raise `RuntimeError`.
 - **`stop()` has a bounded last flush.** The flush `stop()` runs sent every batch through the full retry and backoff loop: against a refused endpoint it took 14.6 s and against a black hole about 64 s. It now sends each batch once, without retries, backoff or limiter waits, inside an overall deadline of `AgentConfig.stop_timeout` seconds (new field, default 5.0). What is still unsent after the attempt or the deadline stays in Redis when it is configured (one WARNING names the buffer instance for `recover_orphaned_instance()`), and is counted in `events_failed` / `metrics_failed` with one WARNING otherwise.
+- **`AgentHandlerProtocol` declares `get_stats()`.** The engine's protocol declares the sync `get_stats()` and the agent's declared only the async `get_status()`; both exist on the handler and the engine calls both, so the agent's protocol now declares both. A custom handler that satisfies the protocol must provide `get_stats()` (release note, behavior change).
 
 ### Added
 
@@ -53,11 +62,16 @@ Behavior changes since v3.2.4
 
 ### Fixed
 
-- **`TransportProtocol` and `BufferProtocol` declare every member the agent calls, so a custom transport or buffer written to the protocols alone runs `start()`, `stop()` and `get_stats()` (LEDGER 6.482).** `agent.start()` awaits `transport.initialize()` and `buffer.start_auto_flush()`, `agent.stop()` awaits `buffer.stop_auto_flush()` and `transport.close()`, `agent.get_stats()` and the status read `buffer.get_stats()`, and `initialize_redis`, `list_persisted_instances`, `recover_orphaned_instance`, `redis_handler` and `instance_id` are read off the buffer, but the protocols declared none of them, so an object that implemented every member of a protocol failed with `AttributeError`. `TransportProtocol` now declares `initialize` and `close`, `BufferProtocol` declares those members, `HTTPTransport` and `EventBuffer` satisfy both, and a test builds a transport and a buffer from the protocols' members alone and runs `start()`, `stop()`, `get_stats()`, `get_status()` and the recovery calls on them. The `docs/index.md` custom transport example implements `initialize` and `close`.
+- **`TransportProtocol` and `BufferProtocol` declare every member the agent calls, so a custom transport or buffer written to the protocols alone runs `start()`, `stop()` and `get_stats()`.** `agent.start()` awaits `transport.initialize()` and `buffer.start_auto_flush()`, `agent.stop()` awaits `buffer.stop_auto_flush()` and `transport.close()`, `agent.get_stats()` and the status read `buffer.get_stats()`, and `initialize_redis`, `list_persisted_instances`, `recover_orphaned_instance`, `redis_handler` and `instance_id` are read off the buffer, but the protocols declared none of them, so an object that implemented every member of a protocol failed with `AttributeError`. `TransportProtocol` now declares `initialize` and `close`, `BufferProtocol` declares those members, `HTTPTransport` and `EventBuffer` satisfy both, and a test builds a transport and a buffer from the protocols' members alone and runs `start()`, `stop()`, `get_stats()`, `get_status()` and the recovery calls on them. The `docs/index.md` custom transport example implements `initialize` and `close`.
 
-- **`TransportProtocol` declares `get_stats`, so a custom transport written to the protocol works with `agent.get_stats()` (LEDGER 6.477).** `agent.get_stats()`, `agent.get_status()` and `agent.health_check()` read the transport's statistics (`circuit_breaker_state` is required, `"OPEN"` marks the agent degraded), but the protocol did not declare `get_stats`, so a transport that implemented every method of the protocol failed with `AttributeError: 'CustomTransport' object has no attribute 'get_stats'`. The protocol now declares `get_stats() -> dict[str, JsonValue]`, `HTTPTransport` satisfies it, `JsonValue` is exported from `guard_agent` for the annotation, and a test builds a transport from the protocol's members alone and calls `agent.get_stats()`. The `docs/index.md` example and the `get_stats` signatures of `docs/api/overview.md` match.
+- **`TransportProtocol` declares `get_stats`, so a custom transport written to the protocol works with `agent.get_stats()`.** `agent.get_stats()`, `agent.get_status()` and `agent.health_check()` read the transport's statistics (`circuit_breaker_state` is required, `"OPEN"` marks the agent degraded), but the protocol did not declare `get_stats`, so a transport that implemented every method of the protocol failed with `AttributeError: 'CustomTransport' object has no attribute 'get_stats'`. The protocol now declares `get_stats() -> dict[str, JsonValue]`, `HTTPTransport` satisfies it, `JsonValue` is exported from `guard_agent` for the annotation, and a test builds a transport from the protocol's members alone and calls `agent.get_stats()`. The `docs/index.md` example and the `get_stats` signatures of `docs/api/overview.md` match.
 
 - **Every shipped Markdown example and stated default matches the 5.0.0 API, and a test keeps it true.** `tests/test_markdown_python_blocks.py` parses every Python block of the README, `docs/` and the packaged skill file, runs the blocks of each file one after another in a sandbox with no network (under one running event loop for a page that awaits), checks every guard-agent and guard-core import, call, keyword and attribute against the installed objects, compares every default a table or bullet states with `AgentConfig`, and checks the signature and model listings. It failed on the old pages, and the pages now show what the agent accepts: an `api_key` placeholder of at least 10 characters (`AgentConfig` refuses `"sk-..."`), no `SecurityMiddleware.configure_cors` (CORS is configured through `SecurityConfig`), a `CustomTransport` example with the `get_stats()` that `agent.get_stats()` calls on the transport (the custom transport no longer replaces the transport that the circuit breaker example reads), the FastAPI `lifespan` hook in place of the deprecated `@app.on_event`, a geo source for `block_countries`, and Python 3.10 to 3.15 in the contributing guide.
+- **`buffer_overflow_policy="raise"` now reaches the caller.** `send_event` and `send_metric` caught every exception, so the `BufferFullError` the policy raises never left them and the documented policy did nothing. It now propagates from `send_event`, `send_metric` and their sync wrappers; the `drop` and `block` policies and every other failure are unchanged. Under guard-core a send never fails a request, because the engine guards every send site and logs the error, so the policy is for code that calls the agent directly (release note, behavior change).
+
+- **Redaction reaches bytes values.** `sanitize_headers` returned a `bytes` value untouched, and the JSON encoder then wrote its `b'...'` text with every secret in it, so a request body held as bytes in `SecurityEvent.metadata` was sent unredacted. A `bytes`, `bytearray` or `memoryview` value is now decoded as UTF-8 (invalid bytes replaced, as for a bytes key) and redacted like the same text, and it comes out as text. Metric tags are `dict[str, str]`, so bytes cannot reach them (release note, behavior change).
+
+- **The `fastapi-guard-agent` alias installs guard-agent 4.x.** Version 1.4.0 of the alias depends on `guard-agent>=4.0.0,<5.0.0`. The last published alias, 1.2.0, pins `guard-agent>=2.0.0,<3.0.0` (1.3.0 was prepared but never published), so an install through the old name resolved to guard-agent 2.x. `make bump-version` now moves the alias's range to the new agent major and bumps the alias version, and a test keeps the range admitting this agent and excluding the next major. The README and docs state the new range (release note, behavior change).
 
 ### If you stay on guard-core 4.x
 
@@ -72,24 +86,6 @@ Guard-agent 4.0.0 has no guard-core runtime requirement, so a guard-core 4.x ins
 - **Wrong-shape payloads raise `TypeError` and a missing Redis handler or HTTP client raises `GuardAgentError`**, where `assert` statements stood before.
 - **`SyncGuardAgentHandler.initialize_redis` accepts a blocking Redis handler** (`SyncRedisHandlerProtocol`), and the five event types `ip_ban_refused`, `ip_ban_evicted`, `behavior_bucket_evicted`, `auth_verifier_error` and `response_body_unavailable` are in `KNOWN_EVENT_TYPES`.
 - **Python 3.15 is supported** (`requires-python` is `>=3.10,<3.16`).
-
-___
-
-The parity release: agent feature surface locked across all four language ports (v3.1.0)
-------------------------------------------------------------------------------------------
-
-### About this release
-
-- **This is the parity release for the Guard agent family.** The 3.1.0 wave (Python, TypeScript, Go, PHP, Rust) ships the same feature surface in every port. Note: the earlier 4.1.0 family tags were a version-accuracy error and were yanked/unpublished; 3.1.0 is the correct version for this train.
-- The conformance corpus (219 cases, spec 4.1.0) validates the shared surface across the ports.
-
-### Added (3.0.2 -> 3.1.0 feature list)
-
-- **AES-256-GCM encrypted ingest.** Event batches can be encrypted end to end with an AES-256-GCM key; the server decrypts after transport-level TLS, so batch contents are opaque to intermediaries even on the wire.
-- **Sensitive-header redaction.** Authorization, Cookie, Set-Cookie, and other configured sensitive headers are redacted at ingest and again at egress, so secrets never leave the process in plaintext form.
-- **Dynamic rules.** The agent polls the guard-core server for dynamic rate-limit and ban rules on a configurable interval and enforces them locally, emitting `dynamic_rule_applied`, `dynamic_rule_updated`, and `dynamic_rule_violation` events.
-- **Local rate limiters.** Rule-driven local rate limiting with auto-ban support, usable without a Redis round trip on every event.
-- **Helpers.** Shared helpers for event construction, batching, and redaction are exported for adapter authors building custom ingest paths.
 
 ___
 
@@ -151,6 +147,27 @@ Buildable dev resolution, Slack-free CI, and an enforced 100% coverage gate (v3.
 
 ___
 
+v3.1.0 (2026-09-27)
+-------------------
+
+The parity release: agent feature surface locked across all four language ports (v3.1.0)
+----------------------------------------------------------------------------------------
+
+### About this release
+
+- **This is the parity release for the Guard agent family.** The 3.1.0 wave (Python, TypeScript, Go, PHP, Rust) ships the same feature surface in every port. Note: the earlier 4.1.0 family tags were a version-accuracy error and were yanked/unpublished; 3.1.0 is the correct version for this train.
+- The conformance corpus (219 cases, spec 4.1.0) validates the shared surface across the ports.
+
+### Added (3.0.2 -> 3.1.0 feature list)
+
+- **AES-256-GCM encrypted ingest.** Event batches can be encrypted end to end with an AES-256-GCM key; the server decrypts after transport-level TLS, so batch contents are opaque to intermediaries even on the wire.
+- **Sensitive-header redaction.** Authorization, Cookie, Set-Cookie, and other configured sensitive headers are redacted at ingest and again at egress, so secrets never leave the process in plaintext form.
+- **Dynamic rules.** The agent polls the guard-core server for dynamic rate-limit and ban rules on a configurable interval and enforces them locally, emitting `dynamic_rule_applied`, `dynamic_rule_updated`, and `dynamic_rule_violation` events.
+- **Local rate limiters.** Rule-driven local rate limiting with auto-ban support, usable without a Redis round trip on every event.
+- **Helpers.** Shared helpers for event construction, batching, and redaction are exported for adapter authors building custom ingest paths.
+
+___
+
 v3.0.2 (2026-09-23)
 -------------------
 
@@ -164,7 +181,19 @@ Payload signatures now cover the uncompressed body (v3.0.2)
 
 ### Changed
 
-- **The deprecated `fastapi-guard-agent` alias now resolves to guard-agent 3.x.** Its dependency pin was still `guard-agent>=2.0.0,<3.0.0` from the 2.0.0 rename, so installs through the alias kept resolving to 2.x after 3.0.0 shipped. The pin is now `>=3.0.0,<4.0.0` and the shim version is 1.3.0; the shim itself publishes via the manual `release-shim.yml` workflow after the main release.
+- **The deprecated `fastapi-guard-agent` alias now resolves to guard-agent 3.x.** Its dependency pin was still `guard-agent>=2.0.0,<3.0.0` from the 2.0.0 rename, so installs through the alias kept resolving to 2.x after 3.0.0 shipped. The pin is now `>=3.0.0,<4.0.0` and the shim version is 1.3.0 (not published); the shim itself publishes via the manual `release-shim.yml` workflow after the main release.
+
+___
+
+v3.0.1 (2026-09-23)
+-------------------
+
+Partial-failure warning no longer claims Redis retention without Redis (v3.0.1)
+-------------------------------------------------------------------------------
+
+### Fixed
+
+- **The flush loop's partial-failure warning was misleading during incidents.** When a batch was partially rejected, the warning claimed items were "requeued in memory and retained in Redis for retry" even when Redis persistence was disabled; the true disposition without Redis is the in-memory buffer only. The warning now names the backend that actually holds the requeued items, and regression tests cover both the Redis-disabled and Redis-enabled warnings.
 
 ___
 
@@ -343,7 +372,7 @@ Observable transport errors and documented Protocols (v2.7.0)
 
 ___
 
-v2.6.0 (2026-05-12)
+v2.6.0 (2026-05-14)
 -------------------
 
 Configurable rules and status loop intervals (v2.6.0)
@@ -356,7 +385,7 @@ Configurable rules and status loop intervals (v2.6.0)
 
 ___
 
-v2.5.0 (2026-05-06)
+v2.5.0 (2026-05-07)
 -------------------
 
 Install ID fingerprinting and optional HMAC payload signing (v2.5.0)
@@ -409,7 +438,7 @@ Per-event idempotency keys, configurable overflow policy, and framework-version 
 
 ___
 
-v2.3.0 (2026-04-26)
+v2.3.0 (2026-04-27)
 -------------------
 
 Production Safety (v2.3.0)
@@ -581,7 +610,7 @@ Enhancements (v0.1.0)
 
 ___
 
-v0.0.1 (2025-06-22)
+v0.0.1 (2025-06-27)
 -------------------
 
 New Features (v0.0.1)

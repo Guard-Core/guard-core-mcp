@@ -99,6 +99,18 @@ Keep 4.x behavior: `enable_redis=True`.
 
 Not a flip, but new in 5.0.0: while Redis is on and `redis_prefix` is still the default `guard_core:`, one WARNING is logged: `redis_prefix is the default 'guard_core:' while Redis is enabled: every app on the same Redis that keeps the default shares its bans and rate-limit counters. Set a unique redis_prefix per app. This warning is logged once.` Set a unique `redis_prefix` per app.
 
+### Several apps in one process: `release_app`
+
+Not a flip, but new in 5.0.0, for a process or test suite that builds one app after another. The engine serves one module-level default manager per handler kind (bans, cloud ranges, suspicious patterns, dynamic rules) to the first app and to every app on its Redis prefix and connection. In 5.0.0 the default passes to the next app only once the first app is gone, and a framework app is freed only when the cyclic garbage collector runs, so which manager the next app got could change from run to run (v4.4.0 had a single singleton).
+
+Call `release_app(config)` (from `guard_core._utils.app_managers`, or `guard_core.sync._utils.app_managers` for the synchronous engine) when an app is finished: the framework's shutdown or lifespan end, or a test fixture's teardown. The next app then binds the default every time. If another app shares the default (same `redis_prefix` and connection), the default keeps serving that app. Calling it twice, or for a config that was never bound, does nothing.
+
+The supported import is `from guard_core import release_app` (async engine) or `from guard_core.sync import release_app` (sync engine).
+
+Release ends the app. The next request through its pipeline binds and initializes it again before any check runs, as the first request of a new app: a pattern added at runtime and bans kept in memory are gone, while state in Redis and state declared in the config come back. A request already past the pipeline's staleness check finishes on the old checks, and releasing an app that still serves requests is a host bug. The dynamic rule loop stops only when the released app held the default rule manager alone. Build the pipeline through `guard_core.core.checks.build_default_pipeline` (the adapters do), which carries the staleness check and the re-initialization.
+
+An app that is never released keeps the handoff that waits for the collector. Adapters call it from their own shutdown where the framework has one. Flask and Django have no app-shutdown event, so there it is a host and test API, never something to call from a per-request hook.
+
 ___
 
 Configurations that now refuse to start
@@ -175,6 +187,7 @@ Responses that changed
 | `max_request_size(0)` | no size check | 413 for any request that carries a body byte | pass `None` for no limit |
 | Stalled or failed body read | silently skipped | 408 or 400 under `fail_secure`, a log line and a `suspicious_request` event, no strike | `fail_secure=False` |
 | `route_resolution_strict`, unknown path or wrong method | 500 `Route resolution failed` | 404 for a path no route serves, 405 for a path another method serves | none |
+| A country rule whose GeoIP database did not load, or a blocked cloud provider whose ranges stay unknown | every request passed (cloud: until the first fetch succeeded) | 500 under `fail_secure` for every request the rule applies to; cloud ranges get 30 s after the first request that needed them; with `fail_secure=False` the request passes with a warning | persist `ipinfo_db_path`; allow egress to the download or range URL; set `cloud_ip_store`; `fail_secure=False` |
 | Time-window evaluation error | allowed | denied like a request outside the window (`403 Access not allowed at this time`), one ERROR log | fix the restriction |
 | Global `enforce_https=True` on a route with only a rate limit or content filter | not redirected | redirected like an undecorated route | none |
 | Excluded path such as `/health` in `emergency_mode` | served | `503 Service temporarily unavailable` with `Retry-After: 60` unless in `emergency_exempt_paths` | list the probe paths in `emergency_exempt_paths` (a path and its subtree, never `/`) |
@@ -190,6 +203,7 @@ Notes on the ones that need more than a cell:
 - Capitalized auth type: the WARNING reads `require_auth(type='Bearer') on <route> uses the built-in 'bearer' scheme, as HTTP auth scheme names are case-insensitive. Its verifier receives only the credential, as for type='bearer'; guard-core 4.x handed it the whole Authorization header, so a verifier that parses that header must read the credential instead. Write type='bearer' to say it plainly.`
 - Upload sizes: the multipart limit is a separate field from the body limit (`262144` and `1048576` by default). A `Content-Type` is multipart only when its media type is `multipart/form-data`. A route's `max_request_size` above the applicable limit now also sets how many bytes are inspected, and it sizes the read buffer, so raise it only as far as the memory per request you accept.
 - Throttle rules: `on_block` now also fires for throttle refusals (`status_code` 429, `check_name` `behavior_throttle`; in passive mode `status_code=None`).
+- Country and cloud rules that cannot load their data: the change hits every request on an app that sets `blocked_countries` or `whitelist_countries` (globally or on a route) while the GeoIP database is not loaded, and every request on an app that sets `block_cloud_providers` while a provider's ranges are unknown. It shows up first on a restart with nothing persisted: no file at `ipinfo_db_path` (default `data/ipinfo/country_asn.mmdb`) and a failed download, or no `cloud_ip_store` snapshot (Redis supplies one automatically when it is enabled) and a range URL the host cannot reach. A database file an earlier load left on disk is used even when it is out of date, and a snapshot in `cloud_ip_store` is used before any fetch, so a restart with stored data and the source down refuses nothing. Each warning names the cause and the remedies, once per window (geo every 60 s, cloud every 300 s per provider): persist `ipinfo_db_path` across restarts, allow egress to the IPInfo download URL or the provider's range URL, set `cloud_ip_store`, or set `fail_secure=False` to pass with the warning. The outage ends by itself: after a failed attempt the load is retried on the first request 60 s later, then after twice as long each time up to 300 s, each delay varied by up to 25 percent so workers do not retry together. No restart and no `refresh()` call is needed.
 - Monitors that treat 500 as the Redis outage signal must also accept 503. Excluded paths still run the ban lookup, so a health probe on one sees the 503 during an outage.
 
 ___
@@ -202,7 +216,7 @@ Detection is wider in some places and narrower in others. Read this section if y
 - Text that only names SQL or shell words, or shows `${...}`, `$(...)` and backticks as documentation, is no longer flagged: `select * from the shelf`, `or 1=1 is a tautology`, `export PATH=${HOME}/bin`, `${amount}`, `$(CC) $(CFLAGS)`, a word between backticks. `$(id)`, `` `id` ``, `${IFS}cat`, `' UNION SELECT` and `1 and sleep(0.5)` are still flagged. A value that was flagged only through these rows is no longer blocked, logged as a threat, counted as a strike or reported. There is no setting that brings the old matching back.
 - `${7*7}` is reported as `template` only, no longer as `cmd_injection` and `template`. A `threat_ban_config` entry for `cmd_injection` no longer counts it. If you excluded `cmd_injection` for a parameter to let `${...}` through, exclude `template` as well.
 - A verdict can carry more categories than in 4.x, and each is excluded and counted on its own. Absolute filesystem paths as a value add `dir_traversal`, named webshell and config-file probes add `recon` or `sensitive_file`, a command or backtick pair in the URL path adds `cmd_injection`, and an SQL injection with a comment adds a semantic `suspicious` entry to `sqli`. Which requests are flagged does not change for these values, but to clear `/appsettings.json` on one parameter you now exclude both `recon` and `sensitive_file`, and a `threat_ban_config` entry for `dir_traversal`, `recon` or `cmd_injection` can apply to a request it did not before.
-- Probe-looking paths are judged by your own routes. A script path (`.php`, `.asp`, `.jsp`, `.py`, `.sh` and the other extensions) or a named path (`/management`, `/system/version`, `/language/en`, `README.md`, the CMS directories) in a URL path is flagged unless the route template the adapter matched literally contains the probe token. An adapter that gives no route knowledge behaves as 4.4.0. Adapters record the matched template as `request.state.guard_route_template`. The alternate server extensions (`.phtml`, `.php3` to `.php8`, `.phar`, `.asa`, `.ashx` and others) and tricks such as `;params`, `%00`, a trailing dot or `::$DATA` are now also covered.
+- Probe-looking paths are judged by your own routes. A script path (`.php`, `.asp`, `.jsp`, `.py`, `.sh` and the other extensions) or a named path (`/management`, `/system/version`, `/language/en`, `README.md`, the CMS directories) in a URL path is flagged unless the route template the adapter matched literally contains the probe token. An adapter that gives no route knowledge behaves as 4.4.0. Adapters record the matched template as `request.state.guard_route_template`. The alternate server extensions (`.phtml`, `.php3` to `.php8`, `.phar`, `.asa`, `.ashx` and others) and tricks such as `;params`, `%00`, a trailing dot or `::$DATA` are now also covered. A declared route is treated as clean by detection, so a probe of your app's own route (for example a test that requests its real `/language/set-language`) is no longer flagged, and a decoy registered as a literal route that contains a probe token is not flagged either (`route_declares`, `path_probe_is_not_the_apps_own_route` and `named_probe_is_not_the_apps_own_route`).
 - Events carry `route_template` and the metrics `endpoint` tag changed form (LEDGER 6.549). Every request-bound event sends the matched route as `route_template` (`/orgs/{org}/old/{year}`), and `request_count`, `response_time` and `error_rate` carry that normalised template in their `endpoint` tag where 4.x sent the raw one (`/items/{item_id:int}` is now `/items/{item_id}`; a Django `re_path` or Tornado regex template is now `/items/{id}`). A dashboard or alert that filters on the old `endpoint` text needs the new text, and while some agents send the old form and some the new one, one route has two series. A template with regex syntax left over (an alternation outside a group) keeps its raw form as the tag and sends no `route_template`.
 - `@time_window('9:00', '17:00')` now means 09:00 to 17:00 (LEDGER 1.08). 4.x compared the text, so an unpadded hour allowed 03:00 and 10:00 alike.
 - A Referer or User-Agent that names an internal address skips the `ssrf` category only when the request's Host is internal.
@@ -237,7 +251,7 @@ Redis keys and per-identity state
 - Rate-limit keys change shape. The route, geo and endpoint tiers write `{prefix}rate_limit:rate:{ip}:{kind}:{sha256(bucket)}` (`kind` is `endpoint`, `route` or `geo`) and the violation counter is `{prefix}rate_limit:violations:{ip}`. The bucket is also now keyed by the decorated route's identity. A mixed 4.4.0 and 5.0.0 fleet on one Redis counts the two key shapes apart until every worker is upgraded. Redis 5 or later is needed (the script reads the clock from `TIME`).
 - New key families: `{prefix}detection:strikes:{ip}`, `{prefix}detection:strikes:{ip}|{category}` and `{prefix}detection:strikes_index:{ip}` (shared detection strikes), `{prefix}recidive:<identity>` (only with `enable_recidive`), `dynamic_rules:owned_bans`, and `patterns:custom_list` next to the legacy `patterns:custom`, which an earlier engine still reads.
 - Behavior counters are kept per client identity. Every behavior key, counter and reader, and a behavioral `ban` rule, use the client's IPv6 network at `ipv6_prefix_length` (a /64 by default) instead of the address. IPv4 clients and `ipv6_prefix_length=128` produce the same keys as 4.4.0. A native IPv6 client moves to its network's key on upgrade, so its behavior windows restart once and neighbours in one /64 now share them. Every worker on one Redis must run the same `ipv6_prefix_length`; a worker that differs is reported through `fail_on_misconfiguration`.
-- A rejected request is no longer recorded in the rate-limit window, and excluded paths and CORS preflights skip rate limiting. A client that keeps retrying is unblocked once its allowed hits expire.
+- A rejected request is no longer recorded in the rate-limit window, and excluded paths and CORS preflights skip rate limiting. A client that keeps retrying is unblocked once its allowed hits expire. A request to an excluded path or a CORS preflight is no longer counted toward the rate limit or the rate-limit auto-ban, so a test that expects a 429 there must hit a counted path (`SecurityCheck.enforced_on_excluded_paths`, `SecurityCheckPipeline._applicable_checks` and `_is_cors_preflight`).
 - With Redis on, the rate-limit and detection auto-bans count across workers: the threshold is the configured number of violations whatever the worker count (4 workers used to need many more).
 - A ban write never shortens a live ban, and a ban's local copy lives at most 3600 s on a worker. A key deleted from Redis without moving the ban version stops being enforced within an hour.
 - Redis `KEYS` is gone from every prefix-wide clear and listing (`SCAN` and `UNLINK` instead). The client uses a pool of `redis_max_connections` (100 when unset); an exhausted pool waits up to `redis_pool_timeout` (default `1.0` s).
@@ -263,4 +277,61 @@ Code that touches the engine directly
 - Adapters should implement the optional `read_body_prefix_until_idle(max_bytes, idle_timeout)` and `read_body_prefix(max_bytes)`, `static_file_exists(path)` and `route_template(path)` where the framework can answer them. An adapter without the body readers still works, with one warning naming the missing method.
 - `body_read_timeout` is now an idle timeout, not a total one. `async_body_read_max_concurrent` is new (default `None`, no limit) and `sync_body_read_max_concurrent` stays `64`.
 - Typing only, no runtime change: `CloudIpStoreFactory` is `Callable[[RedisHandlerProtocol | None], CloudIpStoreProtocol]` (widen a factory parameter to `RedisHandlerProtocol | None`); `GuardRequest.headers` and `GuardResponse.headers` are the structural `GuardRequestHeaders` and `GuardResponseHeaders` protocols; route decorators keep the decorated function's signature (read `_guard_route_id` through `get_route_id(decorated)`); `SecurityConfig.security_headers` is `dict[str, object] | None`, so narrow a nested key before indexing it; `SecurityConfig` is generic in the request type (`SecurityConfig[RequestT]`, default `GuardRequest`).
+- Test suites that share one `SecurityDecorator` between tests (a module-level decorator imported by every test app) can reset it with `guard_core.testing` (`guard_core.sync.testing` for the sync tree) instead of clearing `_route_configs`, `_route_id_owner` or `behavior_tracker._trip_markers`. Call `state = capture_post_decoration_state(decorator)` once, after the decorated modules are imported, and `restore_post_decoration_state(decorator, state)` between tests. The restore keeps the routes registered at the capture with their rules and owners (emptying the table would turn every route rule off, because a module-level decorator stamps its routes once at import), removes routes decorated since, puts back rules changed since and the wiring (agent, geo handler, Redis, ban manager), and clears what requests added to the behavior tracker. It is for tests only.
 - `unban_ip(ip)` clears that identity's strikes of both families, so a manually unbanned IP is no longer re-banned by one more strike.
+
+___
+
+Offline test suites: geo and cloud data
+---------------------------------------
+
+A test suite on a host with no internet access fails two ways once an app sets a country or a cloud rule, and both are the 5.0.0 `fail_secure` answer to data that never loaded.
+
+- A country rule (`blocked_countries` or `whitelist_countries`, globally or on a route) with no GeoIP database on disk and a failed download denies every request the rule applies to. The log reads `GeoIP lookup failed (GeoDatabaseLoadError) for <client ip>: the request is denied (fail_secure)`.
+- `block_cloud_providers` with ranges that cannot be fetched fails with `CloudRangesUnknownError: cloud provider ranges are not loaded for: AWS, Azure, GCP` once an app has waited 30 s: the first request that needs the ranges starts a 30 s grace for that app, and after it the request follows `fail_secure`.
+
+Every offline test app takes its data through the two existing public settings, never through a patch of the engine and never through a copy of the stub in each repo: `cloud_ip_store` (a store that holds the ranges, read before any fetch, so no request leaves the host) and `geo_ip_handler` (a handler that answers from memory) or a stored database at `ipinfo_db_path`. `guard_core.testing` (`guard_core.sync.testing` for the sync tree) builds both settings in one call.
+
+```python
+from guard_core.testing import offline_data_settings
+
+offline_config = SecurityConfig(
+    enable_redis=False,
+    blocked_countries=["CN"],
+    block_cloud_providers={"AWS", "Azure", "GCP"},
+    **offline_data_settings("US"),
+)
+```
+
+`offline_data_settings(country)` returns `geo_ip_handler` and `cloud_ip_store`. The handler is always loaded and gives every IP `country` (`None` answers "no country", which a `whitelist_countries` rule denies and a `blocked_countries` rule passes). The store holds one unrouted range (`240.0.0.0/24`) for every provider, so no real client reads as cloud. To put a client inside a provider, build the store yourself with `OfflineCloudIpStore(["198.51.100.0/24"])`, or write one that keeps ranges per provider:
+
+```python
+class StubCloudIpStore:
+    def __init__(self, ranges):
+        self.ranges = ranges
+
+    async def get(self, provider):
+        return self.ranges.get(provider)
+
+    async def set(self, provider, ranges, ttl=None):
+        self.ranges[provider] = ranges
+
+    async def clear(self):
+        self.ranges.clear()
+
+
+stub_store = StubCloudIpStore(
+    {
+        "AWS": {"198.51.100.0/24"},
+        "Azure": {"192.0.2.0/24"},
+        "GCP": {"203.0.113.0/24"},
+    }
+)
+offline_config = SecurityConfig(
+    enable_redis=False,
+    block_cloud_providers={"AWS", "Azure", "GCP"},
+    cloud_ip_store=stub_store,
+)
+```
+
+A provider the store has no ranges for (`None` or an empty set) is fetched, and once the 30 s grace has passed a fetch that fails refuses the request under `fail_secure`. A test of the refusal itself (a suite that checks what the app does when the data is missing) leaves the settings out and sets `fail_secure` the way the test needs.

@@ -8,9 +8,9 @@
     "version": "4.0.0"
   },
   "guard-core": {
-    "conformance_cases": "767",
+    "conformance_cases": "923",
     "conformance_spec_version": "5.0.0",
-    "conformance_suites": "28",
+    "conformance_suites": "29",
     "site_url": "https://guard-core.github.io/guard-core/latest/",
     "version": "5.0.0"
   },
