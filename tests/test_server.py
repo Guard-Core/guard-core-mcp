@@ -192,7 +192,8 @@ def test_ecosystem_tool_returns_the_registry() -> None:
     }
     assert get(report, "conformance", "engines", "go", "cases") == 375
     assert get(report, "conformance", "engines", "jvm", "cases") == 375
-    assert get(report, "conformance", "engines", "python", "cases") == 767
+    # python cases come from the vendored guard-core corpus index (29 suites)
+    assert get(report, "conformance", "engines", "python", "cases") == 923
     assert get(report, "saas", "base_url") == "https://api.guard-core.com"
 
 

@@ -68,8 +68,14 @@ get_country
 def get_country(self, ip: str) -> str | None:
     """
     Get country code for an IP address.
+
+    Returns None for an address the database does not hold. Raises
+    GeoDatabaseLoadError when no database is loaded after the first load attempt
+    has ended, and GeoLookupFailedError when reading the address raised.
     """
 ```
+
+With `fail_secure` on, the middleware denies the request when either error is raised (with it off the request passes with a warning), so a country rule never passes silently on a database that did not load.
 
 close
 -----
@@ -103,18 +109,22 @@ Usage Example
 
 ```python
 from guard import IPInfoManager
+from guard_core.exceptions import GeoDatabaseLoadError
 from pathlib import Path
 
 # Initialize with custom database location
 ipinfo_db = IPInfoManager(
     token="your_token",
-    db_path=Path("/custom/path/ipinfo.db"),  # default is ./data/ipinfo/country_asn.mmdb
+    db_path=Path("data/custom/ipinfo.db"),  # default is ./data/ipinfo/country_asn.mmdb
 )
 await ipinfo_db.initialize()
 
 # Get country for IP
-country = ipinfo_db.get_country("8.8.8.8")
-print(f"Country: {country}")  # Output: "US"
+try:
+    country = ipinfo_db.get_country("8.8.8.8")
+except GeoDatabaseLoadError:  # the download failed and no file is stored
+    country = None
+print(f"Country: {country}")  # Output: "US" once the database is loaded
 
 # Clean up
 ipinfo_db.close()

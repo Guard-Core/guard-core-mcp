@@ -62,7 +62,9 @@ These are targets for your deployment, not engine guarantees. For scale, the eng
 # Get patterns exceeding threshold
 # None until the app has handled its first request,
 # which is when the detection engine is configured
-slow_patterns = ((await patterns.get_performance_stats()) or {}).get("slow_patterns", [])
+slow_patterns = ((await patterns.get_performance_stats()) or {}).get(
+    "slow_patterns", []
+)
 
 for pattern_info in slow_patterns:
     pattern = pattern_info["pattern"]
@@ -300,7 +302,9 @@ async def get_detection_metrics():
 # 1. Check for runaway patterns
 # None until the app has handled its first request,
 # which is when the detection engine is configured
-problematic = ((await patterns.get_performance_stats()) or {}).get("problematic_patterns", [])
+problematic = ((await patterns.get_performance_stats()) or {}).get(
+    "problematic_patterns", []
+)
 for pattern in problematic:
     if pattern["timeout_rate"] > 0.05:
         # Remove or fix pattern
@@ -329,13 +333,13 @@ config = SecurityConfig(
 )
 
 
-# 2. Clear old data periodically
-async def cleanup_task():
-    while True:
-        await patterns._performance_monitor.clear_stats()
-        await patterns._compiler.clear_cache()
-        await asyncio.sleep(3600)  # Every hour
-
+# 2. No cleanup loop is needed: the engine bounds both stores itself
+# - the compiled-pattern cache evicts its oldest entry past its size,
+#   which is detection_max_tracked_patterns, capped at 5000
+# - the performance monitor keeps at most detection_max_tracked_patterns
+#   patterns (capped at 5000) and detection_monitor_history_size recent
+#   metrics (between 100 and 10000), both in bounded deques
+# Lower those two SecurityConfig fields (step 1) to shrink the footprint
 
 # 3. Monitor memory usage
 import psutil
