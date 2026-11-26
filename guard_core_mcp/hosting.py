@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import socket
 import threading
 import time
 from collections.abc import Callable
@@ -178,13 +179,33 @@ class RevocationList:
         return revoked_at > 0 and issued_at <= revoked_at
 
 
+def _shutdown_socket(connection: HTTPConnection, expired: threading.Event) -> None:
+    expired.set()
+    sock = connection.sock
+    if sock is not None:
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+
+
 def _http_fetch(url: str, token: str) -> object:
+    """GET the list; connect, headers and body together end within the budget."""
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https"):
         raise ValueError("revocation url must be http or https")
     connection_class = HTTPSConnection if parts.scheme == "https" else HTTPConnection
     connection = connection_class(parts.netloc, timeout=REVOCATION_FETCH_TIMEOUT)
+    expired = threading.Event()
+    # The per-operation timeout alone lets a one-byte-per-second answer run on, so
+    # a watchdog shuts the socket at the deadline: the blocked recv returns at once.
+    watchdog = threading.Timer(
+        REVOCATION_FETCH_TIMEOUT, _shutdown_socket, (connection, expired)
+    )
+    watchdog.name = "revocation-watchdog"
+    watchdog.start()
     try:
+        connection.connect()
+        if expired.is_set():  # the watchdog fired before the socket existed
+            raise TimeoutError("revocation fetch ran out of its budget")
         target = parts.path + (f"?{parts.query}" if parts.query else "")
         connection.request(
             "GET", target or "/", headers={"Authorization": f"Bearer {token}"}
@@ -193,7 +214,12 @@ def _http_fetch(url: str, token: str) -> object:
         if response.status != 200:
             raise RuntimeError(f"revocation endpoint answered {response.status}")
         return json.loads(response.read())
+    except Exception:
+        if expired.is_set():
+            raise TimeoutError("revocation fetch ran out of its budget") from None
+        raise
     finally:
+        watchdog.cancel()
         connection.close()
 
 
