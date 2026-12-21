@@ -41,6 +41,8 @@ ___
     <a href="https://mcprush.com/to/guard-core-mcp?ref=badge"><img width="380" src="https://mcprush.com/badge/guard-core-mcp/card.svg" alt="Guard Core MCP server"></a>
 </p>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-guard-core-guard-core-mcp-b19feee1/badge.svg)](https://www.tensorblock.co/mcp/servers/github-guard-core-guard-core-mcp-b19feee1)
+
 <p align="center">
     <a href="https://guard-core.com">Website</a> &middot;
     <a href="https://guard-core.github.io/guard-core-mcp/latest/">Docs</a> &middot;
